@@ -81,6 +81,7 @@
 #include <linux/fs_struct.h>
 #include <linux/magic.h>
 #include <linux/perf_event.h>
+#include <linux/shadowhook.h>
 #include <linux/posix-timers.h>
 #include <linux/user-return-notifier.h>
 #include <linux/oom.h>
@@ -2153,6 +2154,7 @@ static __latent_entropy struct task_struct *copy_process(
 	if (pidfile)
 		fd_install(pidfd, pidfile);
 	perf_event_fork(p);
+	shadowhook_task_fork(p);
 
 	trace_task_newtask(p, clone_flags);
 	mtk_pidmap_update(p);

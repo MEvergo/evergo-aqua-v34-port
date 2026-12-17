@@ -37,6 +37,8 @@ jobs:
           {
             echo "OUT_DIR=$OUT_DIR"
             echo "CCACHE_DIR=$CCACHE_DIR"
+            echo "SHADOWHOOK_OUT_DIR=$HOME/.cache/evergo-kernel/shadowhook-out"
+            echo "SHADOWHOOK_QEMU_ROOT=$HOME/.cache/evergo-kernel/shadowhook-qemu"
           } >> "$GITHUB_ENV"
 
       - name: Test build job selection
@@ -63,6 +65,21 @@ jobs:
 
       - name: Build kernel
         run: ./build.sh
+
+      - name: Build and run Shadow Hook syscall tests
+        run: bash scripts/build-shadowhook-smoke.sh
+
+      - name: Upload Shadow Hook runtime evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shadowhook-smoke-${{ github.sha }}
+          if-no-files-found: ignore
+          path: |
+            ${{ env.SHADOWHOOK_OUT_DIR }}/runtime/${{ github.run_id }}-${{ github.run_attempt }}/
+            ${{ env.SHADOWHOOK_OUT_DIR }}/.config
+            ${{ env.SHADOWHOOK_OUT_DIR }}/arch/arm64/boot/Image
+            ${{ env.SHADOWHOOK_OUT_DIR }}/shadowhook-test
 
       - name: Show compiler cache statistics
         if: ${{ always() && env.CCACHE_DIR != '' }}

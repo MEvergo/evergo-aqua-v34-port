@@ -41,6 +41,10 @@ struct hw_breakpoint_config {
 
 extern int __init init_hw_breakpoint(void);
 
+#ifdef CONFIG_ARM64
+void hw_breakpoint_step_over_user(void);
+#endif
+
 static inline void hw_breakpoint_init(struct perf_event_attr *attr)
 {
 	memset(attr, 0, sizeof(*attr));

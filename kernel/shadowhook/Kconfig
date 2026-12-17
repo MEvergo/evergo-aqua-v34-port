@@ -1,0 +1,10 @@
+config SHADOW_HOOK
+	bool "Invisible ARM64 user function hooks"
+	depends on ARM64 && HAVE_HW_BREAKPOINT && PERF_EVENTS
+	select MMU_NOTIFIER
+	help
+	  Provide a root-only shadowhook_ctl syscall for a single user
+	  function hook. One execution breakpoint per target thread invokes
+	  user callbacks without changing target instructions or mappings.
+	  Capabilities select argument, return-value, register and control-flow
+	  writes. Return interception keeps per-thread per-call state.

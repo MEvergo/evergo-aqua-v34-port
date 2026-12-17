@@ -36,6 +36,7 @@
 #include <asm/traps.h>
 #include <asm/cputype.h>
 #include <asm/system_misc.h>
+#include <asm/processor.h>
 #include <asm/uaccess.h>
 
 /* Breakpoint currently in use for each BRP. */
@@ -628,6 +629,24 @@ static void toggle_bp_registers(int reg, enum dbg_active_el el, int enable)
 }
 NOKPROBE_SYMBOL(toggle_bp_registers);
 
+/* Caller must pin execution to the current CPU, as for debug exceptions. */
+void hw_breakpoint_step_over_user(void)
+{
+	struct debug_info *debug_info = &current->thread.debug;
+
+	debug_info->bps_disabled = 1;
+	toggle_bp_registers(AARCH64_DBG_REG_BCR, DBG_ACTIVE_EL0, 0);
+
+	if (debug_info->wps_disabled)
+		return;
+
+	if (test_thread_flag(TIF_SINGLESTEP))
+		debug_info->suspended_step = 1;
+	else
+		user_enable_single_step(current);
+}
+NOKPROBE_SYMBOL(hw_breakpoint_step_over_user);
+
 /*
  * Debug exception handlers.
  */
@@ -638,12 +657,10 @@ static int breakpoint_handler(unsigned long unused, unsigned int esr,
 	u32 ctrl_reg;
 	u64 addr, val;
 	struct perf_event *bp, **slots;
-	struct debug_info *debug_info;
 	struct arch_hw_breakpoint_ctrl ctrl;
 
 	slots = this_cpu_ptr(bp_on_reg);
 	addr = instruction_pointer(regs);
-	debug_info = &current->thread.debug;
 
 	for (i = 0; i < core_num_brps; ++i) {
 		rcu_read_lock();
@@ -679,17 +696,7 @@ unlock:
 		return 0;
 
 	if (user_mode(regs)) {
-		debug_info->bps_disabled = 1;
-		toggle_bp_registers(AARCH64_DBG_REG_BCR, DBG_ACTIVE_EL0, 0);
-
-		/* If we're already stepping a watchpoint, just return. */
-		if (debug_info->wps_disabled)
-			return 0;
-
-		if (test_thread_flag(TIF_SINGLESTEP))
-			debug_info->suspended_step = 1;
-		else
-			user_enable_single_step(current);
+		hw_breakpoint_step_over_user();
 	} else {
 		toggle_bp_registers(AARCH64_DBG_REG_BCR, DBG_ACTIVE_EL1, 0);
 		kernel_step = this_cpu_ptr(&stepping_kernel_bp);

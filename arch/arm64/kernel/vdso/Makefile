@@ -7,6 +7,9 @@
 #
 
 obj-vdso := gettimeofday.o note.o sigreturn.o
+ifeq ($(CONFIG_SHADOW_HOOK),y)
+obj-vdso += shadowhook.o
+endif
 
 # Build rules
 targets := $(obj-vdso) vdso.so vdso.so.dbg

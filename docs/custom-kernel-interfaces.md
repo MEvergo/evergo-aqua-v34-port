@@ -1,6 +1,6 @@
-# 自定义内核接口：MT overlay 与硬件断点
+# 自定义内核接口：MT overlay、硬件断点与 Shadow Hook
 
-本文记录本仓库相对上游增加或改变的内核消费者接口。它面向调用方，集中说明可用边界、状态语义、错误码与生命周期；不是用户空间 ABI，也不属于 upstream 稳定用户 ABI。
+本文记录本仓库相对上游增加或改变的接口，集中说明调用边界、状态语义、错误码与生命周期。A–D 为内核消费者接口，F 为用户空间 Shadow Hook ABI。
 
 MT overlay 与硬件断点接口均为内核接口，并通过 GPL-only 符号导出。用户空间不能通过新增 ioctl、perf 属性或 evdev 元数据使用这些能力。参考源码：[MT 公共声明](../include/linux/input/mt.h)、[MT slot 初始化](../drivers/input/input-mt.c)、[MT overlay 实现](../drivers/input/input-mt-overlay.c)、[input core](../drivers/input/input.c)、[evdev](../drivers/input/evdev.c)、[硬件断点公共声明](../include/linux/hw_breakpoint.h)、[硬件断点通用实现](../kernel/events/hw_breakpoint.c) 和 [ARM64 硬件断点实现](../arch/arm64/kernel/hw_breakpoint.c)。既有消费者文档见 [Input Subsystem](../Documentation/driver-api/input.rst)、[Kernel hardware-breakpoint stepping](../Documentation/driver-api/basics.rst)；MT type-B 协议背景见 [Multi-touch Protocol](../Documentation/input/multi-touch-protocol.rst)。
 
@@ -263,3 +263,89 @@ ARM64 native execute breakpoint 要求指令地址 4 字节对齐。native watch
 ## E. 标准能力回移与后续变更记录
 
 上文 D 保留此前查询接口的运行记录，不代表之后新增的依赖回移已经通过构建。全部标准能力回移、配置、内部调用方迁移、来源版本和新的验证范围集中记录在 [标准内核能力与变更清单](standard-kernel-backports.md)。新增能力只有在该清单给出实际成功的编译/运行证据时才算验证完成。
+
+## F. Shadow Hook 用户进程函数接口
+
+`CONFIG_SHADOW_HOOK` 提供原生 ARM64 `shadowhook_ctl` syscall。一个全局活动或正在排空的 hook 覆盖目标 mm 的全部线程，包括新建的共享 mm 线程。fork 的新 mm 不建立新入口 hook；若 fork 发生在回调或被拦截调用内部，只复制必要的在途恢复状态，让子进程仍能回到真实调用方。
+
+触发使用每线程一个 pinned EL0 执行断点。目标指令、页表、VMA 和数据读取路径均不改写，直接读取、ptrace、`process_vm_readv`、GUP 与 uaccess 仍读取原代码。槽位不足时安装失败，不切换后端。
+
+回调在命中的目标线程执行，类型为：
+
+```c
+void handler(struct shadowhook_context *context, void *data);
+```
+
+调用方预先在目标进程准备 handler 和 data。回调正常返回；内核借助所有原生进程 vDSO 中常驻的恢复门写回声明范围内的上下文。handler 与 data 必须保留到删除并同步完成。
+
+### 能力声明
+
+| 标志 | 可写范围及机制 |
+|---|---|
+| `SHADOWHOOK_ARGS` | 入口的 x0–x7。 |
+| `SHADOWHOOK_RETVAL` | 出口的 x0–x1、v0–v3；建立返回实例。 |
+| `SHADOWHOOK_REGS` | 通用寄存器、SP、NZCV、全部 FPSIMD 与 PC。 |
+| `SHADOWHOOK_REDIRECT` | PC；可跳过原函数或转向目标进程中的替代函数。 |
+| `SHADOWHOOK_RETURN` | 出口回调；建立返回实例，本身不授予返回值写权限。 |
+
+未声明可写的字段从内核备份恢复。所有回调保存、恢复完整 GPR/NZCV/FPSIMD，以容纳普通 C handler 的寄存器破坏。ARGS-only 不分配返回实例，不扫描函数体。
+
+入口继续执行时，通过硬件单步在原始 PC 执行真实指令，不复制指令，也没有 PC-relative 重定位限制。入口为 exclusive load/store 指令时，安装返回 `-EOPNOTSUPP`，避免单步破坏原子序列的前进性；安装只检查入口一条指令，不扫描函数体。返回拦截将本次调用的 LR 改为 vDSO 返回门，并为每个线程的每次调用保存真实 LR/SP；这不承诺 LR 身份语义保持不变。
+
+### 上下文
+
+完整定义位于 `include/uapi/linux/shadowhook.h`：
+
+- `x[31]`：x0–x30。
+- `sp`、`pc`、`nzcv`：用户栈指针、继续执行位置和条件标志。
+- `v[32][2]`、`fpsr`、`fpcr`：FPSIMD 上下文。
+- `type`：`SHADOWHOOK_ENTRY` 或 `SHADOWHOOK_EXIT`。
+- `caps`：安装时声明的能力。
+
+`type` 和 `caps` 只描述本次回调。用户数据不能改变内核保存的能力，也不能写入 EL1 特权状态。回调使用 16 字节对齐的用户栈上下文帧，通过修改 context 后正常返回完成写回，不直接跳离恢复协议。
+
+### 控制 syscall
+
+```c
+long syscall(__NR_shadowhook_ctl, unsigned int command, unsigned long argument);
+```
+
+编号为原生 ARM64 的 `1080`。控制命令要求有效 UID 对应 `GLOBAL_ROOT_UID`；普通目标线程执行和恢复回调不需要 root。功能未编译时返回 `-ENOSYS`。
+
+| 命令 | argument | 成功结果 |
+|---|---|---|
+| `SHADOWHOOK_INSTALL` | `struct shadowhook_install *`，输入参数 | 返回正数 session id。 |
+| `SHADOWHOOK_REMOVE` | session id 数值 | 停止新入口，等待执行断点停用。 |
+| `SHADOWHOOK_QUERY` | `struct shadowhook_query *`，输入 id | 写回状态、能力、线程及在途实例计数、错误。 |
+| `SHADOWHOOK_SYNC` | session id 数值 | 等待删除后的在途状态全部退出。 |
+
+安装参数：
+
+```c
+struct shadowhook_install {
+    __s32 pid;               /* 0 表示当前进程 */
+    __u32 caps;
+    __u64 address;           /* 4 字节对齐的目标函数地址 */
+    __u64 entry_handler;
+    __u64 return_handler;
+    __u64 data;
+};
+```
+
+入口 handler 对应入口修改能力；RETVAL/RETURN 要求出口 handler。未声明返回能力时不提供出口 handler。只声明 REGS/REDIRECT 与返回能力时，可以仅提供出口 handler。
+
+### 生命周期
+
+状态为 `SHADOWHOOK_ACTIVE`、`SHADOWHOOK_DRAINING`、`SHADOWHOOK_COMPLETE`。删除先阻止新入口；已经进入的用户回调仍能正常恢复，已经劫持的 LR 仍能回到真实调用方。正在排空时不能安装另一个 hook。
+
+`QUERY.error` 保存自动撤销原因，`REMOVE` 和 `SYNC` 同样返回该错误：所监视映射失效为 `-EFAULT`，目标 exec 为 `-ESTALE`，最后一个正常目标线程退出为 `-ESRCH`。`SYNC` 返回这些撤销原因时同样已经排空。控制者退出与主动删除正常排空时返回 `0`。一个目标线程退出只清理该线程，其余目标线程继续命中。
+
+调用方在 `REMOVE` 后调用 `SYNC`，同步完成后再卸载 handler/data。当前线程仍持有回调或返回实例时，同步等待自身返回 `-EDEADLK`。线程退出或 exec 清除该线程的实例；控制者退出、目标及 handler/gate 映射失效触发撤销。新共享 mm 线程挂接失败同样撤销并记录错误，不保持缺少线程的部分 hook。
+
+安装准备失败撤回全部资源，handler 尚未运行。`INSTALL` 通过 syscall 返回 id，没有发布后输出缓冲回写失败的问题。
+
+### 验证入口
+
+`tools/testing/selftests/shadowhook/shadowhook-test` 是真实 syscall 消费者，支持单项 `--case NAME` 与小样本 `--benchmark`。`scripts/build-shadowhook-smoke.sh` 在 CI 中构建独立 QEMU 内核并执行消费者；`scripts/test-shadowhook-qemu.py` 同时检查消费者状态、最终 PASS 标记和 QMP `guest-shutdown`。
+
+本节定义接口契约。运行结论以实际消费者输出和 CI 记录为准。

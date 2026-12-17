@@ -2242,6 +2242,8 @@ config ASN1
 	  inform it as to what tags are to be expected in a stream and what
 	  functions to call on what tags.
 
+source "kernel/shadowhook/Kconfig"
+
 source "kernel/Kconfig.locks"
 
 source "init/Kconfig.gki"

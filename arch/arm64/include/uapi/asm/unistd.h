@@ -18,3 +18,9 @@
 #define __ARCH_WANT_RENAMEAT
 
 #include <asm-generic/unistd.h>
+
+#define __NR_shadowhook_ctl 1080
+__SYSCALL(__NR_shadowhook_ctl, sys_shadowhook_ctl)
+
+#undef __NR_syscalls
+#define __NR_syscalls (__NR_shadowhook_ctl + 1)
