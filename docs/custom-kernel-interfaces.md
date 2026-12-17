@@ -1,8 +1,8 @@
 # 自定义内核接口：MT overlay、硬件断点与 Shadow Hook
 
-本文记录本仓库相对上游增加或改变的接口，集中说明调用边界、状态语义、错误码与生命周期。A–D 为内核消费者接口，F 为用户空间 Shadow Hook ABI。
+MT overlay 与硬件断点供内核消费者调用；Shadow Hook 提供用户空间 ABI。标准能力、来源版本和配置见[标准内核能力回移与适配](standard-kernel-backports.md)。
 
-MT overlay 与硬件断点接口均为内核接口，并通过 GPL-only 符号导出。用户空间不能通过新增 ioctl、perf 属性或 evdev 元数据使用这些能力。参考源码：[MT 公共声明](../include/linux/input/mt.h)、[MT slot 初始化](../drivers/input/input-mt.c)、[MT overlay 实现](../drivers/input/input-mt-overlay.c)、[input core](../drivers/input/input.c)、[evdev](../drivers/input/evdev.c)、[硬件断点公共声明](../include/linux/hw_breakpoint.h)、[硬件断点通用实现](../kernel/events/hw_breakpoint.c) 和 [ARM64 硬件断点实现](../arch/arm64/kernel/hw_breakpoint.c)。既有消费者文档见 [Input Subsystem](../Documentation/driver-api/input.rst)、[Kernel hardware-breakpoint stepping](../Documentation/driver-api/basics.rst)；MT type-B 协议背景见 [Multi-touch Protocol](../Documentation/input/multi-touch-protocol.rst)。
+MT overlay 与硬件断点接口均为内核接口，并通过 GPL-only 符号导出。用户空间不能通过 ioctl、perf 属性或 evdev 元数据调用这些接口。参考源码：[MT 公共声明](../include/linux/input/mt.h)、[MT slot 初始化](../drivers/input/input-mt.c)、[MT overlay 实现](../drivers/input/input-mt-overlay.c)、[input core](../drivers/input/input.c)、[evdev](../drivers/input/evdev.c)、[硬件断点公共声明](../include/linux/hw_breakpoint.h)、[硬件断点通用实现](../kernel/events/hw_breakpoint.c) 和 [ARM64 硬件断点实现](../arch/arm64/kernel/hw_breakpoint.c)。既有消费者文档见 [Input Subsystem](../Documentation/driver-api/input.rst)、[Kernel hardware-breakpoint stepping](../Documentation/driver-api/basics.rst)；MT type-B 协议背景见 [Multi-touch Protocol](../Documentation/input/multi-touch-protocol.rst)。
 
 ## A. 多点触控 overlay
 
@@ -41,9 +41,9 @@ void input_mt_overlay_resume(struct input_dev *dev);
 |---|---|
 | `input_mt_overlay_contact.id` | 调用方提供的稳定身份，不是输入 tracking ID。一次快照中身份必须唯一；身份在触点存续期间保持不变。 |
 | `tool_type` | `MT_TOOL_*` 类型。设备未声明 `ABS_MT_TOOL_TYPE` 时只接受 `MT_TOOL_FINGER`。 |
-| `axes`、`num_axes` | 指向本次要更新的已声明 `ABS_MT_*` 轴值。`ABS_MT_SLOT`、`ABS_MT_TRACKING_ID`、`ABS_MT_TOOL_TYPE` 由内核管理，不可作为普通轴提交。轴值必须属于设备已声明的 ABS_MT 能力；实现不替调用方夹取或验证这些轴值的数值范围。 |
+| `axes`、`num_axes` | 指向待更新的已声明 `ABS_MT_*` 轴值。`ABS_MT_SLOT`、`ABS_MT_TRACKING_ID`、`ABS_MT_TOOL_TYPE` 由内核管理，不可作为普通轴提交。轴值必须属于设备已声明的 ABS_MT 能力；实现不替调用方夹取或验证这些轴值的数值范围。 |
 
-每次 `input_mt_overlay_update()` 都是当前活动合成触点的**完整快照**：未列出的旧触点抬起；已有身份未列出的轴保留此前值；新身份未列出的轴从对应轴的配置最小值开始。已有身份不能在更新中改变 `tool_type`。内核分配输出 slot 和 tracking ID。
+每次 `input_mt_overlay_update()` 都是当前活动合成触点的**完整快照**：未列出的旧触点抬起；已有身份未列出的轴保留原值；新身份未列出的轴从对应轴的配置最小值开始。已有身份不能在更新中改变 `tool_type`。内核分配输出 slot 和 tracking ID。
 
 ### R、L、S、M 与事件发布
 
@@ -114,13 +114,13 @@ GT9886 除保留 pen slot 外，在 sysfs reset、`goodix_ts_hw_init()`、ESD re
 
 ### NT36672C 掌压通知与物理触点帧
 
-NT36672C 的 `DATA_PROTOCOL=30`、`FUNCPAGE_PALM=4` 数据是掌压状态通知，不是完整触点快照。[IRQ 处理](../drivers/input/touchscreen/NT36672C/nt36xxx.c)在校验和既有休眠手势处理之后单独识别该功能页，跳过普通手指解析、slot 释放及对触屏设备的 `input_sync()`，避免把没有普通手指记录的通知误报成全抬起；同帧的独立笔报告仍照常解析和同步。真正的零触点帧仍立即释放触点；不引入抬手防抖，不更改 IRQ 调度或 overlay 合并规则。
+NT36672C 的 `DATA_PROTOCOL=30`、`FUNCPAGE_PALM=4` 数据是掌压状态通知，不是完整触点快照。[IRQ 处理](../drivers/input/touchscreen/NT36672C/nt36xxx.c)在校验和既有休眠手势处理之后单独识别该功能页，跳过普通手指解析、slot 释放及对触屏设备的 `input_sync()`，避免把没有普通手指记录的通知误报成全抬起；同帧的独立笔报告仍照常解析和同步。真正的零触点帧仍立即释放触点；抬手防抖、IRQ 调度和 overlay 合并规则保持不变。
 
-分流依据见[同芯片参考实现](https://github.com/Jebaitedneko/android_kernel_xiaomi_vayu/blob/bdcf7e8a447341d47c1a1e7c37b72f33c9752f88/drivers/input/touchscreen/nt36672c/nt36xxx.c#L1475-L1479)。运行 `python3 scripts/test-nvt-palm.py` 可离线执行实际 IRQ 路径，覆盖掌压 ON/OFF 通知保持手指触点与 tracking ID、后续移动、通信错误、真实抬手，以及同帧笔按下、移动和抬起；SPI、锁和 input 设备边界由主机测试替代。该回归不代表实体设备验证，也不能证明此前采集的每次断触都来自掌压通知，因为未记录控制器原始包。
+协议分流参考[同芯片实现](https://github.com/Jebaitedneko/android_kernel_xiaomi_vayu/blob/bdcf7e8a447341d47c1a1e7c37b72f33c9752f88/drivers/input/touchscreen/nt36672c/nt36xxx.c#L1475-L1479)。
 
-### 最小调用函数
+### 发布触点与查询断点配置
 
-下面的函数消费现有 session/event 与调用方已构造的触点快照，不假设某种驱动或设备。调用前确保 session 有效、event 存活，且未持有 `dev->event_lock`；查询配置期间还须与 event 修改、rollback、remove 串行化。它不是跨 MT/HWBP 的原子事务：若后续查询失败，已经成功发布的触点快照不会回滚。
+调用前确保 session 有效、event 存活，且未持有 `dev->event_lock`；查询配置期间须与 event 修改、rollback、remove 串行化。触点发布与断点查询是独立操作；查询失败不回滚已经发布的触点快照。
 
 ```c
 #include <linux/hw_breakpoint.h>
@@ -147,13 +147,9 @@ static int publish_and_inspect(struct input_mt_overlay *session,
 }
 ```
 
-### 已有运行证据范围
-
-此前 ARM64 QEMU smoke 覆盖了 overlay 的物理帧提交与人工 flush 隔离、更新即时发布、raw MT/key/ABS 保持、evdev 状态快照与 metadata、slot/tracking identity 稳定、容量拒绝、物理优先级/tombstone，以及硬件断点既有 stepping、watchpoint、uaccess callback skip、modify/rollback 和 callback inheritance 路径。这不代表在实体 GT9886 设备上完成 reset/display-PM 验证；新增查询的运行证据另见下文。
-
 ## B. 硬件断点 STEP_ON_HIT
 
-新增 kernel-only flag 与注册 helper 位于 [`include/linux/hw_breakpoint.h`](../include/linux/hw_breakpoint.h)，实现位于 [`kernel/events/hw_breakpoint.c`](../kernel/events/hw_breakpoint.c)；ARM64 hit/step 路径位于 [`arch/arm64/kernel/hw_breakpoint.c`](../arch/arm64/kernel/hw_breakpoint.c)。
+kernel-only flag 与注册 helper 位于 [`include/linux/hw_breakpoint.h`](../include/linux/hw_breakpoint.h)，实现位于 [`kernel/events/hw_breakpoint.c`](../kernel/events/hw_breakpoint.c)；ARM64 hit/step 路径位于 [`arch/arm64/kernel/hw_breakpoint.c`](../arch/arm64/kernel/hw_breakpoint.c)。
 
 ```c
 #define HW_BREAKPOINT_FLAG_STEP_ON_HIT (1UL << 0)
@@ -185,7 +181,7 @@ register_step_on_hit(struct perf_event_attr *attr,
 
 ## C. 硬件断点只读查询
 
-两个新增查询声明于 [`include/linux/hw_breakpoint.h`](../include/linux/hw_breakpoint.h)，通用接口实现于 [`kernel/events/hw_breakpoint.c`](../kernel/events/hw_breakpoint.c)，配置快照从 ARM64 arch breakpoint 配置生成，见 [`arch/arm64/kernel/hw_breakpoint.c`](../arch/arm64/kernel/hw_breakpoint.c)。
+查询接口声明于 [`include/linux/hw_breakpoint.h`](../include/linux/hw_breakpoint.h)，通用接口实现于 [`kernel/events/hw_breakpoint.c`](../kernel/events/hw_breakpoint.c)，配置快照从 ARM64 arch breakpoint 配置生成，见 [`arch/arm64/kernel/hw_breakpoint.c`](../arch/arm64/kernel/hw_breakpoint.c)。
 
 ```c
 struct hw_breakpoint_resources {
@@ -210,16 +206,17 @@ int hw_breakpoint_get_config(struct perf_event *bp,
 | `address` | event 最近一次完整成功验证后缓存的规范化 arch breakpoint 地址；包括架构检查和通用权限/`exclude_kernel` 检查。它不是直接读取 `attr.bp_addr` 或在线 CPU debug register。 |
 | `bas` | 最近成功验证配置的 8-bit Byte Address Select 掩码；`u32` 仅是字段容器，不是字节长度，也不是 `attr.bp_len`。 |
 
-资源值来自初始化后的 perf sanitized `nr_slots` 容量，表示每 CPU 总槽位，不是当前剩余空闲槽位，也不对在线 CPU 数量求和。约束尚未初始化时 `hw_breakpoint_get_resources()` 返回 `-EAGAIN`。
+资源值来自初始化后的 perf sanitized `nr_slots` 容量，表示每 CPU 总槽位，不是当前剩余空闲槽位，也不对在线 CPU 数量求和。注册与释放 event 不改变总容量；槽位耗尽时注册返回 `-ENOSPC`。约束尚未初始化时 `hw_breakpoint_get_resources()` 返回 `-EAGAIN`。
 
-ARM64 的 `hw_breakpoint_get_config()` 返回最后一次完整成功验证并缓存的架构 `address` 与 BAS，而不是原始 attr 或瞬时硬件寄存器值。仅把 event 修改为 disabled 的操作不会触发验证，因此保留之前的缓存值；启用态修改成功验证后才更新缓存。架构检查或后续通用校验失败时恢复此前缓存，故失败修改不会破坏旧查询结果。需要配置与当前请求 attr 一致时，调用方应成功完成 enabled modify 后再查询。
+ARM64 的 `hw_breakpoint_get_config()` 返回最后一次完整成功验证并缓存的架构 `address` 与 BAS，而不是原始 attr 或瞬时硬件寄存器值。仅把 event 修改为 disabled 的操作不会触发验证，因此保留之前的缓存值；启用态修改成功验证后才更新缓存。架构检查或后续通用校验失败时恢复原有缓存，故失败修改不会破坏旧查询结果。需要配置与当前请求 attr 一致时，调用方应成功完成 enabled modify 后再查询。
 
 ### Native 地址边界校验
 
-ARM64 native execute breakpoint 要求指令地址 4 字节对齐。native watchpoint 的地址 offset 与 BAS 必须完整落在同一 8 字节硬件粒度内；验证不能先截掉跨粒度字节、再把残余掩码视为成功。
+ARM64 native breakpoint 的长度参数接受 1–8 字节。native execute breakpoint 要求指令地址 4 字节对齐，长度统一规范化为 4 字节。native watchpoint 的地址 offset 与 BAS 必须完整落在同一 8 字节硬件粒度内，跨粒度请求返回 `-EINVAL`。
 
 | Native 请求 | 结果 |
 |---|---|
+| `X`，address `0x100008`、len `8` | 合法；规范化 address `0x100008`、BAS `0x0f`。 |
 | `W` / `RW`，address `0x100005`、len `2` | 合法；规范化 address `0x100000`、BAS `0x60`。 |
 | `W` / `RW`，address `0x100007`、len `1` | 合法；规范化 address `0x100000`、BAS `0x80`。 |
 | `W` / `RW`，address `0x100007`、len `2` 或 `8` | `-EINVAL`；不得截断后注册，也不得改变已成功缓存的配置。 |
@@ -237,34 +234,9 @@ ARM64 native execute breakpoint 要求指令地址 4 字节对齐。native watch
 
 未配置 `CONFIG_HAVE_HW_BREAKPOINT` 时，header stub 直接返回 `-ENOSYS`，不先进行参数校验；表中的 `-EINVAL` 适用于已配置硬件断点的接口实现。
 
-每个查询失败时都不写调用方输出结构。查询不分配、不睡眠、不启停 event、不写硬件寄存器，也不读取在线 CPU debug registers。调用方必须保证 `bp` 在查询期间保持存活，并将 `hw_breakpoint_get_config()` 与该 event 的 modify、rollback、remove 串行化；查询接口本身不替调用方取得 event 引用或建立这类同步。
+每个查询失败时都不写调用方输出结构。查询不修改 event attr、arch hwinfo、state 或 flags；不分配、不睡眠、不写硬件寄存器，也不读取在线 CPU debug registers。调用方必须保证 `bp` 在查询期间保持存活，并将 `hw_breakpoint_get_config()` 与该 event 的 modify、rollback、remove 串行化；查询接口本身不替调用方取得 event 引用或建立这类同步。
 
-## D. 本次新增查询的验证记录
-
-使用 ARM64 QEMU `virt`、Cortex-A57、2 个 CPU 启动当前内核，并加载调用真实公开接口的临时 GPL 消费者模块。模块逐项检查返回值与输出；用户空间 loader 的 `finit_module()` 返回 `0`，并打印 `USER QUERY SMOKE PASS`。
-
-- 内核报告 6 个 BRP、4 个 WRP；资源查询同样返回 `6/4`，而不是两个 CPU 相加后的 `12/8`。分别注册到 BRP/WRP 总容量时查询值保持不变，下一次注册返回 `-ENOSPC`；释放后总量仍为 `6/4`。
-- 验证 enabled execute event 与 disabled watchpoint event 的规范化结果：
-
-  | 请求 | 查询 address | 查询 BAS |
-  |---|---|---|
-  | native `X`，address `0x100008`，len `8` | `0x100008` | `0x0f`（native execute 规范化为 4 字节） |
-  | `RW`，address `0x100005`，len `2` | `0x100000` | `0x60` |
-  | `RW`，address `0x100007`，len `1` | `0x100000` | `0x80` |
-
-- disabled-only modify 保留旧缓存；enabled modify 更新缓存；非法长度 `9` 的早期架构拒绝、per-task kernel-address 的后期架构拒绝及通用 `exclude_kernel` 拒绝均保留旧缓存，随后显式 rollback 成功。
-- NULL/`ERR_PTR()`/真实非 breakpoint perf event 的错误路径符合 `-EINVAL` 契约，并保持输出不变；成功和失败查询均不改变 event attr、arch hwinfo、state 或 flags。
-- 单独编译并运行未定义 `CONFIG_HAVE_HW_BREAKPOINT` 的公开 header stub，确认 `-ENOSYS` 与输出不变；这不是一次无 HWBP 配置的完整内核启动。
-- 本文两个调用函数均已编译，并在真实注册的虚拟 MT input device、有效 overlay session 与真实 perf event 上执行成功。
-- 目标配置执行 `bash build.sh` 成功，产物为 `out/arch/arm64/boot/Image.gz`；生产 `System.map` 包含两个查询的导出项。
-
-本次运行不覆盖 constraints 初始化前的 `-EAGAIN`、非 ARM64 的 `-EOPNOTSUPP` 或实体 GT9886 reset/display-PM。查询调用方的生命周期与串行化义务仍须由消费者保证，运行验证不替代该契约。
-
-## E. 标准能力回移与后续变更记录
-
-上文 D 保留此前查询接口的运行记录，不代表之后新增的依赖回移已经通过构建。全部标准能力回移、配置、内部调用方迁移、来源版本和新的验证范围集中记录在 [标准内核能力与变更清单](standard-kernel-backports.md)。新增能力只有在该清单给出实际成功的编译/运行证据时才算验证完成。
-
-## F. Shadow Hook 用户进程函数接口
+## D. Shadow Hook 用户进程函数接口
 
 `CONFIG_SHADOW_HOOK` 提供原生 ARM64 `shadowhook_ctl` syscall。一个全局活动或正在排空的 hook 覆盖目标 mm 的全部线程，包括新建的共享 mm 线程。fork 的新 mm 不建立新入口 hook；若 fork 发生在回调或被拦截调用内部，只复制必要的在途恢复状态，让子进程仍能回到真实调用方。
 
@@ -290,7 +262,7 @@ void handler(struct shadowhook_context *context, void *data);
 
 未声明可写的字段从内核备份恢复。所有回调保存、恢复完整 GPR/NZCV/FPSIMD，以容纳普通 C handler 的寄存器破坏。ARGS-only 不分配返回实例，不扫描函数体。
 
-入口继续执行时，通过硬件单步在原始 PC 执行真实指令，不复制指令，也没有 PC-relative 重定位限制。入口为 exclusive load/store 指令时，安装返回 `-EOPNOTSUPP`，避免单步破坏原子序列的前进性；安装只检查入口一条指令，不扫描函数体。返回拦截将本次调用的 LR 改为 vDSO 返回门，并为每个线程的每次调用保存真实 LR/SP；这不承诺 LR 身份语义保持不变。
+入口继续执行时，通过硬件单步在原始 PC 执行真实指令，不复制指令，也没有 PC-relative 重定位限制。入口为 exclusive load/store 指令时，安装返回 `-EOPNOTSUPP`，避免单步破坏原子序列的前进性；安装只检查入口一条指令，不扫描函数体。返回拦截将被拦截调用的 LR 改为 vDSO 返回门，并为每个线程的每次调用保存真实 LR/SP。函数运行期间的 LR 值随之改变。
 
 ### 上下文
 
@@ -302,7 +274,7 @@ void handler(struct shadowhook_context *context, void *data);
 - `type`：`SHADOWHOOK_ENTRY` 或 `SHADOWHOOK_EXIT`。
 - `caps`：安装时声明的能力。
 
-`type` 和 `caps` 只描述本次回调。用户数据不能改变内核保存的能力，也不能写入 EL1 特权状态。回调使用 16 字节对齐的用户栈上下文帧，通过修改 context 后正常返回完成写回，不直接跳离恢复协议。
+`type` 和 `caps` 描述当前回调。用户数据不能改变内核保存的能力，也不能写入 EL1 特权状态。回调使用 16 字节对齐的用户栈上下文帧，通过修改 context 后正常返回完成写回，不直接跳离恢复协议。
 
 ### 控制 syscall
 
@@ -340,12 +312,8 @@ struct shadowhook_install {
 
 `QUERY.error` 保存自动撤销原因，`REMOVE` 和 `SYNC` 同样返回该错误：所监视映射失效为 `-EFAULT`，目标 exec 为 `-ESTALE`，最后一个正常目标线程退出为 `-ESRCH`。`SYNC` 返回这些撤销原因时同样已经排空。控制者退出与主动删除正常排空时返回 `0`。一个目标线程退出只清理该线程，其余目标线程继续命中。
 
+目标、handler 或 gate 所在范围的权限变更、取消映射或移动映射会使 hook 失效。页级 COW、页面迁移和正常代码读取保留 hook。
+
 调用方在 `REMOVE` 后调用 `SYNC`，同步完成后再卸载 handler/data。当前线程仍持有回调或返回实例时，同步等待自身返回 `-EDEADLK`。线程退出或 exec 清除该线程的实例；控制者退出、目标及 handler/gate 映射失效触发撤销。新共享 mm 线程挂接失败同样撤销并记录错误，不保持缺少线程的部分 hook。
 
-安装准备失败撤回全部资源，handler 尚未运行。`INSTALL` 通过 syscall 返回 id，没有发布后输出缓冲回写失败的问题。
-
-### 验证入口
-
-`tools/testing/selftests/shadowhook/shadowhook-test` 是真实 syscall 消费者，支持单项 `--case NAME` 与小样本 `--benchmark`。`scripts/build-shadowhook-smoke.sh` 在 CI 中构建独立 QEMU 内核并执行消费者；`scripts/test-shadowhook-qemu.py` 同时检查消费者状态、最终 PASS 标记和 QMP `guest-shutdown`。
-
-本节定义接口契约。运行结论以实际消费者输出和 CI 记录为准。
+安装失败时释放已申请的资源，不执行 handler。
