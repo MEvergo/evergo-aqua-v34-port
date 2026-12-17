@@ -601,6 +601,7 @@ long sh_install(const struct shadowhook_install *request)
 		goto out_free;
 	}
 
+	pr_err("shadowhook: stage pre-lock\n");
 	mutex_lock(&sh_control_lock);
 	if (sh_active) {
 		ret = -EBUSY;
@@ -613,10 +614,13 @@ long sh_install(const struct shadowhook_install *request)
 	session->id = ++sh_next_id;
 
 	ret = mmu_notifier_register(&session->notifier, session->mm);
+	pr_err("shadowhook: stage notifier=%d\n", ret);
 	if (ret)
 		goto out_unlock_free;
 	session->notifier_live = true;
 	ret = sh_validate_mappings(session);
+	pr_err("shadowhook: stage mappings2=%d closing=%d err=%d\n", ret,
+	       READ_ONCE(session->closing), READ_ONCE(session->error));
 	if (ret)
 		goto out_rollback;
 	{
@@ -624,6 +628,8 @@ long sh_install(const struct shadowhook_install *request)
 
 		ret = access_remote_vm(session->mm, session->address, &insn,
 				       sizeof(insn), FOLL_FORCE);
+		pr_err("shadowhook: stage access=%d closing=%d err=%d\n", ret,
+		       READ_ONCE(session->closing), READ_ONCE(session->error));
 		if (ret != (int)sizeof(insn)) {
 			pr_info("shadowhook: opcode read failed %d\n", ret);
 			ret = -EFAULT;
@@ -636,6 +642,8 @@ long sh_install(const struct shadowhook_install *request)
 	}
 
 	ret = sh_snapshot_tasks(session->mm, &tasks);
+	pr_err("shadowhook: stage snapshot=%d closing=%d err=%d\n", ret,
+	       READ_ONCE(session->closing), READ_ONCE(session->error));
 	if (ret)
 		goto out_rollback;
 	if (list_empty(&tasks)) {
@@ -656,6 +664,9 @@ long sh_install(const struct shadowhook_install *request)
 		else
 			ret = sh_attach_thread_locked(session, snapshot->task,
 						      task_mm, false);
+		pr_err("shadowhook: stage attach task=%px ret=%d nr=%d closing=%d err=%d\n",
+		       snapshot->task, ret, atomic_read(&session->nr_threads),
+		       READ_ONCE(session->closing), READ_ONCE(session->error));
 		mmput(task_mm);
 		if (ret) {
 			pr_info("shadowhook: attach failed %d task=%px\n", ret, snapshot->task);
@@ -672,6 +683,7 @@ long sh_install(const struct shadowhook_install *request)
 	if (READ_ONCE(session->closing)) {
 		ret = READ_ONCE(session->error) ? READ_ONCE(session->error) :
 			-ECANCELED;
+		pr_err("shadowhook: stage closing1 ret=%d\n", ret);
 		goto out_rollback;
 	}
 
@@ -684,9 +696,13 @@ long sh_install(const struct shadowhook_install *request)
 			mutex_unlock(&thread->lock);
 		}
 	}
+	pr_err("shadowhook: stage armed nr=%d closing=%d err=%d\n",
+	       atomic_read(&session->nr_threads), READ_ONCE(session->closing),
+	       READ_ONCE(session->error));
 	if (READ_ONCE(session->closing)) {
 		ret = READ_ONCE(session->error) ? READ_ONCE(session->error) :
 			-ECANCELED;
+		pr_err("shadowhook: stage closing2 ret=%d\n", ret);
 		goto out_rollback;
 	}
 	sh_active = session;
