@@ -340,12 +340,16 @@ static int sh_validate_exec(struct mm_struct *mm, u64 address)
 	struct vm_area_struct *vma;
 	int ret = -EFAULT;
 
-	if (!address || (address & 3) || address >= mm->task_size)
+	if (!address || (address & 3) || address >= mm->task_size) {
+		pr_info("shadowhook: exec range reject %llx\n", address);
 		return -EFAULT;
+	}
 	mmap_read_lock(mm);
 	vma = find_vma(mm, address);
 	if (vma && address >= vma->vm_start && (vma->vm_flags & VM_EXEC))
 		ret = 0;
+	else
+		pr_info("shadowhook: exec map reject %llx vma=%px\n", address, vma);
 	mmap_read_unlock(mm);
 	return ret;
 }
@@ -584,11 +588,18 @@ long sh_install(const struct shadowhook_install *request)
 
 	ret = sh_arm_gates(session->mm, &session->resume_gate,
 			   &session->return_gate);
-	if (ret)
+	if (ret) {
+		pr_info("shadowhook: gates failed %d\n", ret);
 		goto out_free;
+	}
+	pr_info("shadowhook: gate=%llx retgate=%llx target=%llx handler=%llx/%llx\n",
+		session->resume_gate, session->return_gate, session->address,
+		session->entry_handler, session->return_handler);
 	ret = sh_validate_mappings(session);
-	if (ret)
+	if (ret) {
+		pr_info("shadowhook: mappings failed %d\n", ret);
 		goto out_free;
+	}
 
 	mutex_lock(&sh_control_lock);
 	if (sh_active) {
@@ -614,6 +625,7 @@ long sh_install(const struct shadowhook_install *request)
 		ret = access_remote_vm(session->mm, session->address, &insn,
 				       sizeof(insn), FOLL_FORCE);
 		if (ret != (int)sizeof(insn)) {
+			pr_info("shadowhook: opcode read failed %d\n", ret);
 			ret = -EFAULT;
 			goto out_rollback;
 		}
@@ -645,8 +657,10 @@ long sh_install(const struct shadowhook_install *request)
 			ret = sh_attach_thread_locked(session, snapshot->task,
 						      task_mm, false);
 		mmput(task_mm);
-		if (ret)
+		if (ret) {
+			pr_info("shadowhook: attach failed %d task=%px\n", ret, snapshot->task);
 			break;
+		}
 	}
 	sh_drop_snapshots(&tasks);
 	if (ret)
@@ -690,6 +704,7 @@ long sh_install(const struct shadowhook_install *request)
 	return id;
 
 out_rollback:
+	pr_info("shadowhook: rollback %d\n", ret);
 	sh_drop_snapshots(&tasks);
 	if (sh_active == session)
 		sh_active = NULL;
