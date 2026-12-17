@@ -8,13 +8,14 @@ fi
 
 ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd)
 OUT=${SHADOWHOOK_OUT_DIR:-$HOME/.cache/evergo-kernel/shadowhook-out}
-QEMU_ROOT=${SHADOWHOOK_QEMU_ROOT:-$HOME/.cache/evergo-kernel/shadowhook-qemu}
+QEMU_ROOT=${SHADOWHOOK_QEMU_ROOT:-/}
 TC="$HOME/toolchains/ZyC-clang-22.0.0"
-USER_CC="$HOME/toolchains/aarch64-linux-gnu/usr/bin/aarch64-linux-gnu-gcc"
+USER_CC=aarch64-linux-gnu-gcc
 export PATH="$TC/bin:$PATH"
 export CCACHE_DIR=${CCACHE_DIR:-$HOME/.cache/evergo-kernel/ccache}
-if [[ ! -x "$QEMU_ROOT/usr/bin/qemu-system-aarch64" || ! -x "$USER_CC" ]]; then
-    echo "error: provision the private QEMU runtime and target libc compiler first" >&2
+if [[ ! -x "$QEMU_ROOT/usr/bin/qemu-system-aarch64" ]] ||
+    ! command -v "$USER_CC" >/dev/null 2>&1; then
+    echo "error: install qemu-system-arm and gcc-aarch64-linux-gnu on the runner" >&2
     exit 2
 fi
 mkdir -p "$OUT"

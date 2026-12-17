@@ -38,7 +38,7 @@ jobs:
             echo "OUT_DIR=$OUT_DIR"
             echo "CCACHE_DIR=$CCACHE_DIR"
             echo "SHADOWHOOK_OUT_DIR=$HOME/.cache/evergo-kernel/shadowhook-out"
-            echo "SHADOWHOOK_QEMU_ROOT=$HOME/.cache/evergo-kernel/shadowhook-qemu"
+            echo "SHADOWHOOK_QEMU_ROOT=/"
           } >> "$GITHUB_ENV"
 
       - name: Test build job selection
