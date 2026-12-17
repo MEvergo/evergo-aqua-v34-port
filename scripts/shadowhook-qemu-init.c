@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/klog.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
@@ -56,6 +57,15 @@ int main(void)
 		failed = run(NULL);
 	if (!failed)
 		failed = run("--benchmark");
+	if (failed) {
+		static char log[65536];
+		int size = klogctl(3, log, sizeof(log) - 1);
+
+		if (size > 0) {
+			log[size] = '\0';
+			fputs(log, stderr);
+		}
+	}
 	puts(failed ? "SHADOWHOOK_GUEST_FAIL" : "SHADOWHOOK_GUEST_PASS");
 	sync();
 	if (reboot(RB_POWER_OFF))

@@ -32,6 +32,7 @@
 #include <linux/mempolicy.h>
 #include <linux/rmap.h>
 #include <linux/mmu_notifier.h>
+#include <linux/shadowhook.h>
 #include <linux/mmdebug.h>
 #include <linux/perf_event.h>
 #include <linux/audit.h>
@@ -2641,6 +2642,7 @@ static void unmap_region(struct mm_struct *mm,
 	struct mmu_gather tlb;
 	struct vm_area_struct *cur_vma;
 
+	shadowhook_invalidate_range(mm, start, end);
 	lru_add_drain();
 	tlb_gather_mmu(&tlb, mm, start, end);
 	update_hiwater_rss(mm);

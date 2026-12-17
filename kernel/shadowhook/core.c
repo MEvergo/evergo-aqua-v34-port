@@ -11,6 +11,7 @@
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
+#include <linux/shadowhook.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 #include <asm/compat.h>
@@ -24,6 +25,7 @@
 static DEFINE_MUTEX(sh_control_lock);
 static DEFINE_HASHTABLE(sh_task_table, SH_TASK_HASH_BITS);
 static struct sh_session *sh_active;
+static struct sh_session __rcu *sh_mapping_session;
 static struct sh_session *sh_last;
 static u64 sh_next_id;
 
@@ -121,22 +123,30 @@ static bool sh_address_in_range(u64 address, unsigned long start,
 	return address && address >= start && address < end;
 }
 
-static void sh_invalidate_range_start(struct mmu_notifier *mn,
-				      struct mm_struct *mm,
-				      unsigned long start,
-				      unsigned long end)
+void shadowhook_invalidate_range(struct mm_struct *mm, unsigned long start,
+				unsigned long end)
 {
-	struct sh_session *session = container_of(mn, struct sh_session,
-						   notifier);
+	struct sh_session *session;
 
-	if (mm != session->mm)
-		return;
-	if (sh_address_in_range(session->address, start, end) ||
-	    sh_address_in_range(session->entry_handler, start, end) ||
-	    sh_address_in_range(session->return_handler, start, end) ||
-	    sh_address_in_range(session->resume_gate, start, end) ||
-	    sh_address_in_range(session->return_gate, start, end))
+	rcu_read_lock();
+	session = rcu_dereference(sh_mapping_session);
+	if (session && mm == session->mm &&
+	    (sh_address_in_range(session->address, start, end) ||
+	     sh_address_in_range(session->entry_handler, start, end) ||
+	     sh_address_in_range(session->return_handler, start, end) ||
+	     sh_address_in_range(session->resume_gate, start, end) ||
+	     sh_address_in_range(session->return_gate, start, end)))
 		sh_request_close(session, -EFAULT);
+	rcu_read_unlock();
+}
+
+/* The control mutex serializes publication and removal of this index. */
+static void sh_unwatch_mappings(struct sh_session *session)
+{
+	if (rcu_access_pointer(sh_mapping_session) != session)
+		return;
+	RCU_INIT_POINTER(sh_mapping_session, NULL);
+	synchronize_rcu();
 }
 
 static void sh_notifier_release(struct mmu_notifier *mn,
@@ -151,7 +161,6 @@ static void sh_notifier_release(struct mmu_notifier *mn,
 
 static const struct mmu_notifier_ops sh_notifier_ops = {
 	.release = sh_notifier_release,
-	.invalidate_range_start = sh_invalidate_range_start,
 };
 
 static void sh_detach_thread_locked(struct sh_thread *thread)
@@ -260,6 +269,7 @@ static void sh_close_work(struct work_struct *work)
 
 	mutex_lock(&sh_control_lock);
 	WRITE_ONCE(session->armed, false);
+	sh_unwatch_mappings(session);
 	list_for_each_entry(thread, &session->threads, node) {
 		mutex_lock(&thread->lock);
 		if (!thread->stopping) {
@@ -479,6 +489,7 @@ static void sh_rollback_locked(struct sh_session *session)
 	struct sh_thread *thread, *next;
 
 	WRITE_ONCE(session->armed, false);
+	sh_unwatch_mappings(session);
 	list_for_each_entry_safe(thread, next, &session->threads, node) {
 		bool canceled;
 
@@ -589,20 +600,6 @@ long sh_install(const struct shadowhook_install *request)
 	ret = sh_validate_mappings(session);
 	if (ret)
 		goto out_free;
-	{
-		u32 insn;
-
-		ret = access_remote_vm(session->mm, session->address, &insn,
-				       sizeof(insn), FOLL_FORCE);
-		if (ret != (int)sizeof(insn)) {
-			ret = -EFAULT;
-			goto out_free;
-		}
-		if (aarch64_insn_is_exclusive(le32_to_cpu(insn))) {
-			ret = -EOPNOTSUPP;
-			goto out_free;
-		}
-	}
 
 	mutex_lock(&sh_control_lock);
 	if (sh_active) {
@@ -619,9 +616,25 @@ long sh_install(const struct shadowhook_install *request)
 	if (ret)
 		goto out_unlock_free;
 	session->notifier_live = true;
+	/* VMA changes retire the hook; page-level COW and migration do not. */
+	rcu_assign_pointer(sh_mapping_session, session);
 	ret = sh_validate_mappings(session);
 	if (ret)
 		goto out_rollback;
+	{
+		u32 insn;
+
+		ret = access_remote_vm(session->mm, session->address, &insn,
+				       sizeof(insn), FOLL_FORCE);
+		if (ret != (int)sizeof(insn)) {
+			ret = -EFAULT;
+			goto out_rollback;
+		}
+		if (aarch64_insn_is_exclusive(le32_to_cpu(insn))) {
+			ret = -EOPNOTSUPP;
+			goto out_rollback;
+		}
+	}
 
 	ret = sh_snapshot_tasks(session->mm, &tasks);
 	if (ret)

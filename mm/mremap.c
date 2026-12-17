@@ -21,6 +21,7 @@
 #include <linux/security.h>
 #include <linux/syscalls.h>
 #include <linux/mmu_notifier.h>
+#include <linux/shadowhook.h>
 #include <linux/uaccess.h>
 #include <linux/mm-arch-hooks.h>
 #include <linux/userfaultfd_k.h>
@@ -407,6 +408,7 @@ unsigned long move_page_tables(struct vm_area_struct *vma,
 		return 0;
 
 	old_end = old_addr + len;
+	shadowhook_invalidate_range(vma->vm_mm, old_addr, old_end);
 	flush_cache_range(vma, old_addr, old_end);
 
 	mmun_start = old_addr;
