@@ -2548,7 +2548,22 @@ noinline static int copy_clone_args_from_user(struct kernel_clone_args *kargs,
 	return 0;
 }
 
-static bool clone3_args_valid(const struct kernel_clone_args *kargs)
+static bool clone3_stack_valid(struct kernel_clone_args *kargs)
+{
+	if (!kargs->stack)
+		return !kargs->stack_size;
+	if (!kargs->stack_size ||
+	    !access_ok(VERIFY_WRITE, (void __user *)kargs->stack,
+		       kargs->stack_size))
+		return false;
+
+#if !defined(CONFIG_STACK_GROWSUP) && !defined(CONFIG_IA64)
+	kargs->stack += kargs->stack_size;
+#endif
+	return true;
+}
+
+static bool clone3_args_valid(struct kernel_clone_args *kargs)
 {
 	/* Verify that no unknown flags are passed along. */
 	if (kargs->flags & ~(CLONE_LEGACY_FLAGS | CLONE_CLEAR_SIGHAND))
@@ -2569,7 +2584,7 @@ static bool clone3_args_valid(const struct kernel_clone_args *kargs)
 	    kargs->exit_signal)
 		return false;
 
-	return true;
+	return clone3_stack_valid(kargs);
 }
 
 SYSCALL_DEFINE2(clone3, struct clone_args __user *, uargs, size_t, size)

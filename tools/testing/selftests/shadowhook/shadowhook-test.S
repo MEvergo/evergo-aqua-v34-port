@@ -61,6 +61,26 @@ sh_cond:
 .global sh_literal
 sh_literal:
 	.quad 0x1122334455667788
+.global sh_clone3_state
+.type sh_clone3_state,%function
+sh_clone3_state:
+	stp x19, x30, [sp, #-16]!
+	mov x19, x2
+	mov x8, #435
+	svc #0
+	cbnz x0, 1f
+	mov x9, sp
+	str x9, [x19]
+	mrs x9, tpidr_el0
+	str x9, [x19, #8]
+	mov x0, #0
+	mov x8, #93
+	svc #0
+	brk #0
+1:
+	ldp x19, x30, [sp], #16
+	ret
+.size sh_clone3_state,.-sh_clone3_state
 .global sh_svc_clone
 .type sh_svc_clone,%function
 sh_svc_clone:

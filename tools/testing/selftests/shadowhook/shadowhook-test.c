@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
+#include <linux/sched.h>
 #include <linux/shadowhook.h>
 #include <pthread.h>
 #include <sched.h>
@@ -45,6 +46,8 @@ struct hfa { double value[4]; };
 extern struct hfa sh_hfa(void);
 extern __uint128_t sh_pair(void);
 extern unsigned long sh_exclusive(unsigned long *), sh_exclusive_acquire(unsigned long *);
+struct clone_state { unsigned long sp, tls; };
+extern long sh_clone3_state(struct clone_args *, size_t, struct clone_state *);
 
 static long ctl(unsigned int command, unsigned long arg)
 {
@@ -1130,6 +1133,37 @@ static int owner_exit_case(void)
 	return 0;
 }
 
+static int clone3_thread_state_case(void)
+{
+	const size_t size = 65536;
+	struct clone_state state = { };
+	void *stack = mmap(NULL, size, PROT_READ | PROT_WRITE,
+			   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	struct clone_args args = {
+		.flags = CLONE_VM | CLONE_SETTLS,
+		.exit_signal = SIGCHLD,
+		.stack = (uintptr_t)stack,
+		.stack_size = size,
+		.tls = (uintptr_t)&state,
+	};
+	CHECK(stack != MAP_FAILED);
+	long pid = sh_clone3_state(&args, sizeof(args), &state);
+	CHECK(pid > 0 && child_ok(pid) == 0);
+	CHECK(state.sp == (uintptr_t)stack + size);
+	CHECK(state.tls == args.tls);
+
+	args.stack = 0;
+	CHECK(sh_clone3_state(&args, sizeof(args), &state) == -EINVAL);
+	args.stack = (uintptr_t)stack;
+	args.stack_size = 0;
+	CHECK(sh_clone3_state(&args, sizeof(args), &state) == -EINVAL);
+	args.stack = UINT64_MAX - 4095;
+	args.stack_size = size;
+	CHECK(sh_clone3_state(&args, sizeof(args), &state) == -EINVAL);
+	CHECK(munmap(stack, size) == 0);
+	return 0;
+}
+
 static uint64_t now_ns(void)
 {
 	struct timespec ts;
@@ -1167,6 +1201,7 @@ static int benchmark(void)
 
 struct test_case { const char *name; int (*run)(void); };
 static const struct test_case cases[] = {
+	{ "clone3-thread-state", clone3_thread_state_case },
 	{ "invalid", invalid_case }, { "readonly-install", readonly_install_case },
 	{ "args", args_case }, { "retval", retval_case },
 	{ "observe-return", observe_return_case },
