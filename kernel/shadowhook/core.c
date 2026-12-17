@@ -340,16 +340,12 @@ static int sh_validate_exec(struct mm_struct *mm, u64 address)
 	struct vm_area_struct *vma;
 	int ret = -EFAULT;
 
-	if (!address || (address & 3) || address >= mm->task_size) {
-		pr_info("shadowhook: exec range reject %llx\n", address);
+	if (!address || (address & 3) || address >= mm->task_size)
 		return -EFAULT;
-	}
 	mmap_read_lock(mm);
 	vma = find_vma(mm, address);
 	if (vma && address >= vma->vm_start && (vma->vm_flags & VM_EXEC))
 		ret = 0;
-	else
-		pr_info("shadowhook: exec map reject %llx vma=%px\n", address, vma);
 	mmap_read_unlock(mm);
 	return ret;
 }
@@ -588,20 +584,26 @@ long sh_install(const struct shadowhook_install *request)
 
 	ret = sh_arm_gates(session->mm, &session->resume_gate,
 			   &session->return_gate);
-	if (ret) {
-		pr_info("shadowhook: gates failed %d\n", ret);
+	if (ret)
 		goto out_free;
-	}
-	pr_info("shadowhook: gate=%llx retgate=%llx target=%llx handler=%llx/%llx\n",
-		session->resume_gate, session->return_gate, session->address,
-		session->entry_handler, session->return_handler);
 	ret = sh_validate_mappings(session);
-	if (ret) {
-		pr_info("shadowhook: mappings failed %d\n", ret);
+	if (ret)
 		goto out_free;
+	{
+		u32 insn;
+
+		ret = access_remote_vm(session->mm, session->address, &insn,
+				       sizeof(insn), FOLL_FORCE);
+		if (ret != (int)sizeof(insn)) {
+			ret = -EFAULT;
+			goto out_free;
+		}
+		if (aarch64_insn_is_exclusive(le32_to_cpu(insn))) {
+			ret = -EOPNOTSUPP;
+			goto out_free;
+		}
 	}
 
-	pr_err("shadowhook: stage pre-lock\n");
 	mutex_lock(&sh_control_lock);
 	if (sh_active) {
 		ret = -EBUSY;
@@ -614,36 +616,14 @@ long sh_install(const struct shadowhook_install *request)
 	session->id = ++sh_next_id;
 
 	ret = mmu_notifier_register(&session->notifier, session->mm);
-	pr_err("shadowhook: stage notifier=%d\n", ret);
 	if (ret)
 		goto out_unlock_free;
 	session->notifier_live = true;
 	ret = sh_validate_mappings(session);
-	pr_err("shadowhook: stage mappings2=%d closing=%d err=%d\n", ret,
-	       READ_ONCE(session->closing), READ_ONCE(session->error));
 	if (ret)
 		goto out_rollback;
-	{
-		u32 insn;
-
-		ret = access_remote_vm(session->mm, session->address, &insn,
-				       sizeof(insn), FOLL_FORCE);
-		pr_err("shadowhook: stage access=%d closing=%d err=%d\n", ret,
-		       READ_ONCE(session->closing), READ_ONCE(session->error));
-		if (ret != (int)sizeof(insn)) {
-			pr_info("shadowhook: opcode read failed %d\n", ret);
-			ret = -EFAULT;
-			goto out_rollback;
-		}
-		if (aarch64_insn_is_exclusive(le32_to_cpu(insn))) {
-			ret = -EOPNOTSUPP;
-			goto out_rollback;
-		}
-	}
 
 	ret = sh_snapshot_tasks(session->mm, &tasks);
-	pr_err("shadowhook: stage snapshot=%d closing=%d err=%d\n", ret,
-	       READ_ONCE(session->closing), READ_ONCE(session->error));
 	if (ret)
 		goto out_rollback;
 	if (list_empty(&tasks)) {
@@ -664,14 +644,9 @@ long sh_install(const struct shadowhook_install *request)
 		else
 			ret = sh_attach_thread_locked(session, snapshot->task,
 						      task_mm, false);
-		pr_err("shadowhook: stage attach task=%px ret=%d nr=%d closing=%d err=%d\n",
-		       snapshot->task, ret, atomic_read(&session->nr_threads),
-		       READ_ONCE(session->closing), READ_ONCE(session->error));
 		mmput(task_mm);
-		if (ret) {
-			pr_info("shadowhook: attach failed %d task=%px\n", ret, snapshot->task);
+		if (ret)
 			break;
-		}
 	}
 	sh_drop_snapshots(&tasks);
 	if (ret)
@@ -683,7 +658,6 @@ long sh_install(const struct shadowhook_install *request)
 	if (READ_ONCE(session->closing)) {
 		ret = READ_ONCE(session->error) ? READ_ONCE(session->error) :
 			-ECANCELED;
-		pr_err("shadowhook: stage closing1 ret=%d\n", ret);
 		goto out_rollback;
 	}
 
@@ -696,13 +670,9 @@ long sh_install(const struct shadowhook_install *request)
 			mutex_unlock(&thread->lock);
 		}
 	}
-	pr_err("shadowhook: stage armed nr=%d closing=%d err=%d\n",
-	       atomic_read(&session->nr_threads), READ_ONCE(session->closing),
-	       READ_ONCE(session->error));
 	if (READ_ONCE(session->closing)) {
 		ret = READ_ONCE(session->error) ? READ_ONCE(session->error) :
 			-ECANCELED;
-		pr_err("shadowhook: stage closing2 ret=%d\n", ret);
 		goto out_rollback;
 	}
 	sh_active = session;
@@ -720,7 +690,6 @@ long sh_install(const struct shadowhook_install *request)
 	return id;
 
 out_rollback:
-	pr_info("shadowhook: rollback %d\n", ret);
 	sh_drop_snapshots(&tasks);
 	if (sh_active == session)
 		sh_active = NULL;

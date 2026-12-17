@@ -19,19 +19,10 @@ SYSCALL_DEFINE2(shadowhook_ctl, unsigned int, cmd, unsigned long, arg)
 	if (is_compat_task())
 		return -ENOSYS;
 
-	pr_err("shadowhook: ctl cmd=%u arg=%lx euid=%u compat=%d\n",
-	       cmd, arg, from_kuid(&init_user_ns, current_euid()),
-	       is_compat_task());
 	switch (cmd) {
 	case SHADOWHOOK_INSTALL:
-		ret = copy_from_user(&request, user, sizeof(request));
-		if (ret) {
-			pr_err("shadowhook: copy install failed %d\n", ret);
+		if (copy_from_user(&request, user, sizeof(request)))
 			return -EFAULT;
-		}
-		pr_err("shadowhook: copy ok caps=%x target=%llx h=%llx/%llx data=%llx\n",
-		       request.caps, request.address, request.entry_handler,
-		       request.return_handler, request.data);
 		return sh_install(&request);
 	case SHADOWHOOK_REMOVE:
 		return sh_remove(arg);
