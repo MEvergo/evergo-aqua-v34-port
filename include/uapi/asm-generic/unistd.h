@@ -922,15 +922,6 @@ __SYSCALL(__NR_fork, sys_ni_syscall)
 #endif /* __ARCH_WANT_SYSCALL_DEPRECATED */
 
 /*
- * Execute-only shadow page hook control.  Custom extension, arm64 only.
- */
-#define __NR_shadowhook_ctl 1080
-__SYSCALL(__NR_shadowhook_ctl, sys_shadowhook_ctl)
-
-#undef __NR_syscalls
-#define __NR_syscalls (__NR_shadowhook_ctl+1)
-
-/*
  * 32 bit systems traditionally used different
  * syscalls for off_t and loff_t arguments, while
  * 64 bit systems only need the off_t version.

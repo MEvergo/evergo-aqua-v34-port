@@ -517,9 +517,6 @@ struct mm_struct {
 	struct hmm *hmm;
 #endif
 
-#ifdef CONFIG_SHADOW_HOOK
-	atomic_long_t shadow_hook_count;
-#endif
 #ifdef CONFIG_LRU_GEN
 	struct {
 		/* this mm_struct is on lru_gen_mm_list */

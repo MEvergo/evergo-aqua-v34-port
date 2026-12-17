@@ -46,9 +46,6 @@
 #include <asm/tlbflush.h>
 
 #include <acpi/ghes.h>
-#ifdef CONFIG_SHADOW_HOOK
-#include "../../kernel/shadowhook/shadow_emulate.h"
-#endif
 
 struct fault_info {
 	int	(*fn)(unsigned long addr, unsigned int esr,
@@ -441,18 +438,6 @@ static int __kprobes do_page_fault(unsigned long addr, unsigned int esr,
 		vm_flags = VM_WRITE;
 		mm_flags |= FAULT_FLAG_WRITE;
 	}
-
-#ifdef CONFIG_SHADOW_HOOK
-	/*
-	 * Execute-only shadow page: a data read from a hooked page must
-	 * observe the original bytes.  Emulate the load from the pinned
-	 * original page instead of walking the vma.
-	 */
-	if (user_mode(regs) && !is_el0_instruction_abort(esr) &&
-	    !(esr & ESR_ELx_WNR) &&
-	    shadowhook_emulate_read(regs, addr, esr))
-		return 0;
-#endif
 
 	if (is_ttbr0_addr(addr) && is_permission_fault(esr, regs, addr)) {
 		/* regs->orig_addr_limit may be 0 if we entered from EL0 */

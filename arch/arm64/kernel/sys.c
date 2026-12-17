@@ -51,9 +51,6 @@ SYSCALL_DEFINE1(arm64_personality, unsigned int, personality)
 asmlinkage long sys_rt_sigreturn_wrapper(void);
 #define sys_rt_sigreturn	sys_rt_sigreturn_wrapper
 #define sys_personality		sys_arm64_personality
-#ifndef CONFIG_SHADOW_HOOK
-#define sys_shadowhook_ctl	sys_ni_syscall
-#endif
 
 #undef __SYSCALL
 #define __SYSCALL(nr, sym)	[nr] = sym,

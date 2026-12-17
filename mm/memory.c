@@ -83,9 +83,6 @@
 #include <asm/pgtable.h>
 
 #include "internal.h"
-#ifdef CONFIG_SHADOW_HOOK
-#include "../kernel/shadowhook/shadow_table.h"
-#endif
 
 #ifdef CONFIG_SPECULATIVE_PAGE_FAULT
 #define SPECULATIVE_PAGE_FAULT_SUPPORT_FILEMAP 1
@@ -1016,24 +1013,6 @@ copy_one_pte(struct mm_struct *dst_mm, struct mm_struct *src_mm,
 	unsigned long vm_flags = vma->vm_flags;
 	pte_t pte = *src_pte;
 	struct page *page;
-
-#ifdef CONFIG_SHADOW_HOOK
-	/*
-	 * Execute-only shadow ptes must never be duplicated into a child
-	 * mm: the mapping is private to this mm's hook table and carries
-	 * PTE_SPECIAL, so normal copy accounting would corrupt it.  Map the
-	 * saved original pte instead; the hook manager re-installs on the
-	 * child explicitly if desired.
-	 */
-	if (unlikely(atomic_long_read(&src_mm->shadow_hook_count))) {
-		pte_t sh_orig;
-
-		if (shadow_table_child_pte(src_mm, addr, &sh_orig)) {
-			pte = sh_orig;
-			goto out_set_pte;
-		}
-	}
-#endif
 
 	/* pte contains position in swap or file, so copy. */
 	if (unlikely(!pte_present(pte))) {
