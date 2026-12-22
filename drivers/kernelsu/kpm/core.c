@@ -618,6 +618,15 @@ static int kpm_resolve_callbacks(const struct kpm_elf_view *view,
 			return -ENOEXEC;
 		module->ctl1 = (kpm_ctl1call_t)(unsigned long)callback;
 	}
+	if (view->section_event) {
+		memcpy(&callback, (char *)module->image +
+		       sections[view->section_event], sizeof(callback));
+		if (!kpm_is_executable_address(
+			    view, sections, module, (unsigned long)callback) ||
+		    (callback & 3))
+			return -ENOEXEC;
+		module->event_cb = (kpm_eventcall_t)(unsigned long)callback;
+	}
 	return 0;
 }
 
@@ -774,6 +783,81 @@ static long kpm_run_ctl1(struct kpm_module *module, void *arg1,
 	mutex_unlock(&kpm_callback_lock);
 	return result;
 }
+
+static long kpm_run_event(struct kpm_module *module, const char *event,
+			  const char *args)
+{
+	long result;
+
+	mutex_lock(&kpm_callback_lock);
+	WRITE_ONCE(kpm_callback_task, current);
+	WRITE_ONCE(kpm_callback_module, module);
+	result = module->event_cb(event, args, NULL);
+	WRITE_ONCE(kpm_callback_module, NULL);
+	WRITE_ONCE(kpm_callback_task, NULL);
+	mutex_unlock(&kpm_callback_lock);
+	return result;
+}
+
+/*
+ * Deliver a boot event to every live module that registered .kpm.event.
+ * Modules are collected under the list lock, then called without holding it;
+ * each call takes the module's control_lock so it cannot interleave with
+ * unload's exit callback.
+ */
+int kpm_notify_event(const char *event, const char *args)
+{
+	struct kpm_module **snapshot;
+	struct kpm_module *module;
+	size_t count = 0;
+	size_t index = 0;
+	size_t i;
+	long result = 0;
+	int error = 0;
+
+	if (!event || !event[0])
+		return -EINVAL;
+
+	mutex_lock(&kpm_modules_lock);
+	list_for_each_entry(module, &kpm_modules, node) {
+		if (module->state != KPM_MODULE_LIVE || !module->event_cb)
+			continue;
+		count++;
+	}
+	if (!count) {
+		mutex_unlock(&kpm_modules_lock);
+		return 0;
+	}
+	snapshot = kcalloc(count, sizeof(*snapshot), GFP_KERNEL);
+	if (!snapshot) {
+		mutex_unlock(&kpm_modules_lock);
+		return -ENOMEM;
+	}
+	list_for_each_entry(module, &kpm_modules, node) {
+		if (index == count)
+			break;
+		if (module->state != KPM_MODULE_LIVE || !module->event_cb)
+			continue;
+		if (!kpm_module_try_get_rcu(module))
+			continue;
+		snapshot[index++] = module;
+	}
+	mutex_unlock(&kpm_modules_lock);
+
+	for (i = 0; i < index; i++) {
+		module = snapshot[i];
+		mutex_lock(&module->control_lock);
+		result = kpm_run_event(module, event, args);
+		mutex_unlock(&module->control_lock);
+		kpm_module_put(module);
+		if (result < 0 && !error)
+			error = result < INT_MIN || result > INT_MAX ?
+				-EOVERFLOW : (int)result;
+	}
+	kfree(snapshot);
+	return error;
+}
+
 struct kpm_module *kpm_current_module(void)
 {
 	if (READ_ONCE(kpm_callback_task) != current)

@@ -6,4 +6,15 @@
 
 int do_kpm(void __user *arg);
 
+#if defined(KSU_NATIVE_KPM)
+int kpm_notify_event(const char *event, const char *args);
+#else
+static inline int kpm_notify_event(const char *event, const char *args)
+{
+    (void)event;
+    (void)args;
+    return -EOPNOTSUPP;
+}
+#endif
+
 #endif

@@ -35,6 +35,8 @@ typedef long (*kpm_exitcall_t)(void *reserved);
 typedef long (*kpm_ctl0call_t)(const char *ctl_args,
 			       char __user *out_msg, int outlen);
 typedef long (*kpm_ctl1call_t)(void *arg1, void *arg2, void *arg3);
+typedef long (*kpm_eventcall_t)(const char *event, const char *args,
+				void *reserved);
 
 enum kpm_module_state {
 	KPM_MODULE_LOADING,
@@ -84,10 +86,12 @@ struct kpm_module {
 	kpm_exitcall_t exit;
 	kpm_ctl0call_t ctl0;
 	kpm_ctl1call_t ctl1;
+	kpm_eventcall_t event_cb;
 };
 
 int kpm_load_path(const char *path, const char *args);
 int kpm_load_path_event(const char *path, const char *args, const char *event);
+int kpm_notify_event(const char *event, const char *args);
 int kpm_unload(const char *name);
 int kpm_num(void);
 int kpm_list(char *buffer, size_t size, size_t *written);

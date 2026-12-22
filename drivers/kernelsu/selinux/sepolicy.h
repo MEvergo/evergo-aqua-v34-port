@@ -49,6 +49,8 @@ int ksu_type_is_original(struct policydb *db, u32 policy_generation, u32 type_va
 bool ksu_set_original_types(struct policydb *db, struct policydb *orig_db, u32 policy_generation);
 bool ksu_advance_original_types(struct policydb *db, struct policydb *old_db, u32 old_policy_generation,
                                 u32 policy_generation);
+// Drop the recorded type range: the policy it points at is about to be freed.
+void ksu_clear_original_types(void);
 
 // Access vector rules
 bool ksu_allow(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *perm);

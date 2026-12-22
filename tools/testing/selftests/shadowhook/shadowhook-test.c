@@ -757,14 +757,22 @@ static long raw_clone(void)
 		"x11", "x12", "x13", "x14", "x15", "x16", "x17", "x30", "memory", "cc");
 	return a0;
 }
+
+/* raw_clone bypasses libc's post-fork bookkeeping, so bionic may still return
+ * the parent's cached getpid() in the child. Read the kernel value directly. */
+static pid_t raw_getpid(void)
+{
+	return (pid_t)syscall(__NR_getpid);
+}
+
 static int svc_fork(int returns)
 {
 	struct state *s = fresh();
-	pid_t parent = getpid();
+	pid_t parent = raw_getpid();
 	long id = install((uintptr_t)sh_svc_clone, SHADOWHOOK_ARGS | (returns ? SHADOWHOOK_RETVAL : 0), s);
 	CHECK(id > 0);
 	long child = raw_clone();
-	if (getpid() != parent) {
+	if (raw_getpid() != parent) {
 		CHILD_CHECK(child == 0 && atomic_load(&s->exits) == 0);
 		_exit(0);
 	}

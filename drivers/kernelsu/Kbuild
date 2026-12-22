@@ -91,13 +91,15 @@ ccflags-y += -DCONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=1
 endif
 endif
 
-# KPM has two backends.  The native ARM64 loader (kpm/) is built only into
-# the kernel image: its core_initcall and direct syscall-table access are
-# not valid inside a loadable module.  The upstream KernelPatch bridge
-# (extension/kpm/kpm.o) builds in both modes and serves the operations the
-# native loader does not implement.  Its entry point is distinct from the
-# native do_kpm() so both can be linked together.
+# KPM has two backends.  The native ARM64 loader (kpm/) is built only when
+# kernelsu itself is built into the image: in a module build core_initcall()
+# expands to module_init() (include/linux/module.h) and would define a second
+# init_module, and the syscall-table target is unavailable.  The upstream
+# KernelPatch bridge (extension/kpm/kpm.o) builds in both modes and serves the
+# operations the native loader does not implement.  Its entry point is distinct
+# from the native do_kpm() so both can be linked together.
 ifeq ($(KBUILD_EXTMOD),)
+ifeq ($(CONFIG_KSU),y)
 ifeq ($(CONFIG_KPM),y)
 kernelsu-objs += kpm/core.o
 kernelsu-objs += kpm/elf.o
@@ -113,6 +115,7 @@ kernelsu-objs += kpm/arch/arm64/reloc.o
 kernelsu-objs += kpm/arch/arm64/hook_reloc.o
 kernelsu-objs += kpm/arch/arm64/hook_trampoline.o
 ccflags-y += -DKSU_NATIVE_KPM=1
+endif
 endif
 endif
 
@@ -178,8 +181,9 @@ KSU_RUNNER_CFLAGS := $(CLANG_FLAGS) -std=gnu11 -Os -Wall \
 KSU_RUNNER_LDFLAGS := -static -nostdlib -e _start --gc-sections -s \
 	-z max-page-size=0x10000 -z noseparate-code
 
-quiet_cmd_ksu_runner = RUNNER  $@
-      cmd_ksu_runner = $(CC) $(KSU_RUNNER_CFLAGS) -c -o $@.o $< && \
+quiet_cmd_build_ksu_runner = RUNNER  $@
+      cmd_build_ksu_runner = $(CC) $(KSU_RUNNER_CFLAGS) \
+		-MMD -MF $(depfile) -MT $@ -c -o $@.o $< && \
 		$(LD) $(KSU_RUNNER_LDFLAGS) -o $@ $@.o && \
 		rm -f $@.o
 
@@ -187,18 +191,18 @@ $(obj)/preinit/runner.elf: $(KSU_KERNEL_DIR)/preinit/runner/runner.c \
 		$(wildcard $(KSU_KERNEL_DIR)/preinit/runner/nolibc/*.h \
 			   $(KSU_KERNEL_DIR)/preinit/runner/nolibc/sys/*.h \
 			   $(KSU_KERNEL_DIR)/include/uapi/*.h) FORCE
-	$(call if_changed,ksu_runner)
+	$(call if_changed_dep,build_ksu_runner)
 
 targets += preinit/runner.elf
 $(obj)/preinit/blob.o: $(obj)/preinit/runner.elf
 asflags-y += -DKSU_PREINIT_RUNNER_BIN=\"$(obj)/preinit/runner.elf\"
-else ifdef KBUILD_EXTMOD
+else ifneq ($(filter m,$(CONFIG_KSU))$(KBUILD_EXTMOD),)
 # Module builds cannot reach PID 1's execve path, so preinit is inert here.
 # The kernel-image build requires the headers instead of silently dropping it.
 $(warning -- KernelSU: $(KSU_UAPI_INC) not found, preinit disabled for this module build)
 ccflags-y += -DKSU_NO_PREINIT
 else
-$(error -- KernelSU: $(KSU_UAPI_INC) not found; run 'make INSTALL_HDR_PATH=$(objtree)/usr headers_install' before building)
+$(error -- KernelSU: $(KSU_UAPI_INC) not found; run 'make headers_install' before building)
 endif
 
 obj-$(CONFIG_KSU) += kernelsu.o

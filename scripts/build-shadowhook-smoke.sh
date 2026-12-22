@@ -36,6 +36,7 @@ KMAKE=(make -C "$ROOT" O="$OUT" ARCH=arm64
 cat > "$OUT/shadowhook-cpio.list" <<EOF
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
+nod /dev/urandom 0666 0 0 c 1 9
 dir /proc 0555 0 0
 dir /sys 0555 0 0
 dir /tmp 01777 0 0

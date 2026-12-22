@@ -510,6 +510,12 @@ static void ksu_mount_hide_unhook(void)
  */
 static int ksu_mount_hide_enable(void)
 {
+#ifdef MODULE
+    /* proc_mounts::show outlives .open and can point into this module after
+     * userspace closes the fd; module unload cannot safely drain that lifetime. */
+    pr_warn_once("mount_hide: refusing module-mode hooks with persistent proc callbacks\n");
+    return -EOPNOTSUPP;
+#else
     /*
      * All six are static, so a ThinLTO kernel may export them with a ".llvm.<hash>"
      * suffix (6.12+). find_kernel_symbol_exact() misses those; the batch lookup cuts
@@ -574,6 +580,7 @@ fail:
     /* roll back any slot already patched so the three files stay consistent */
     ksu_mount_hide_unhook();
     return ret;
+#endif
 }
 
 static void ksu_mount_hide_disable(void)

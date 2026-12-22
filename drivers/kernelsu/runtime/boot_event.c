@@ -13,6 +13,7 @@
 #include "manager/manager_observer.h"
 #include "extension/dynamic_manager.h"
 #include "manager/throne_tracker.h"
+#include "kpm/kpm.h"
 
 bool ksu_module_mounted __read_mostly = false;
 bool ksu_boot_completed __read_mostly = false;
@@ -37,6 +38,9 @@ void on_post_fs_data(void)
     ksu_selinux_hide_handle_post_fs_data();
     // retry forced features which failed at second stage
     ksu_feature_apply_forced();
+    ksu_extension_apply_forced();
+    /* KernelPatch event name; see KernelPatch kernel/include/preset.h. */
+    kpm_notify_event("post-fs-data", NULL);
 }
 
 extern void ext4_unregister_sysfs(struct super_block *sb);
@@ -75,4 +79,6 @@ void on_boot_completed(void)
     track_throne(true);
     ksu_selinux_hide_drop_backup_if_unused();
     ksu_avc_spoof_late_init();
+    /* KernelPatch event name; see KernelPatch kernel/include/preset.h. */
+    kpm_notify_event("boot-completed", NULL);
 }

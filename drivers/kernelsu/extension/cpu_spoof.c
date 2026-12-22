@@ -121,11 +121,17 @@ static int set_spoof_cpu(const struct ksu_set_spoof_cpu_cmd *cmd)
             ++missing;
         }
 
-        unsigned long *elf_hwcap_bitmap =
+        unsigned long *elf_hwcap_ptr =
             (unsigned long *)find_kernel_symbol_exact("elf_hwcap");
-        if (elf_hwcap_bitmap) {
-            elf_hwcap_bitmap[0] = cmd->hwcap;
-            elf_hwcap_bitmap[1] = cmd->hwcap2;
+        if (elf_hwcap_ptr) {
+            /* arm64 keeps a single elf_hwcap through 4.19; HWCAP2 exists
+             * only from the kernel version that arrays it. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+            elf_hwcap_ptr[0] = cmd->hwcap;
+            elf_hwcap_ptr[1] = cmd->hwcap2;
+#else
+            *elf_hwcap_ptr = cmd->hwcap;
+#endif
         } else {
             pr_warn("ksu: set_spoof_cpu failed to resolve 'elf_hwcap'\n");
             ++missing;

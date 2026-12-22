@@ -552,6 +552,7 @@ void __init ksu_extension_register_all(void)
         .io_handler = ksu_extension_umount_paths_io,
         .wipe = ksu_extension_umount_paths_wipe,
     };
+#ifndef CONFIG_KSU_DISABLE_MANAGER
     static const struct ksu_extension_handler dynamic_manager_handler = {
         .extension_id = KSU_EXTENSION_DYNAMIC_MANAGER,
         .name = "dynamic_manager",
@@ -564,6 +565,7 @@ void __init ksu_extension_register_all(void)
         .ops = &ksu_extension_dynamic_manager_ops,
         .io_handler = ksu_extension_dynamic_manager_io,
     };
+#endif
     static const struct ksu_extension_handler susfs_handler = {
         .extension_id = KSU_EXTENSION_SUSFS,
         .name = "susfs",
@@ -591,8 +593,10 @@ void __init ksu_extension_register_all(void)
         pr_err("extension: failed to register cpu_spoof\n");
     if (ksu_register_extension_handler(&umount_paths_handler))
         pr_err("extension: failed to register umount_paths\n");
+#ifndef CONFIG_KSU_DISABLE_MANAGER
     if (ksu_register_extension_handler(&dynamic_manager_handler))
         pr_err("extension: failed to register dynamic_manager\n");
+#endif
     if (ksu_register_extension_handler(&susfs_handler))
         pr_err("extension: failed to register susfs\n");
     if (ksu_register_extension_handler(&version_spoof_handler))
@@ -610,6 +614,10 @@ void __init ksu_extension_register_all(void)
 void __exit ksu_extension_exit(void)
 {
     mutex_lock(&extension_mutex);
+    if (extension_handlers[KSU_EXTENSION_UMOUNT_PATHS] &&
+        extension_handlers[KSU_EXTENSION_UMOUNT_PATHS]->wipe)
+        extension_handlers[KSU_EXTENSION_UMOUNT_PATHS]->wipe(
+            KSU_EXTENSION_UMOUNT_PATHS);
     memset(extension_handlers, 0, sizeof(extension_handlers));
     mutex_unlock(&extension_mutex);
     pr_info("extension: subsystem cleaned up\n");

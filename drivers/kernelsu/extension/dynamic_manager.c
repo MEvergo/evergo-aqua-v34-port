@@ -22,7 +22,9 @@
 #include "klog.h" // IWYU pragma: keep
 #include "ksu.h"
 #include "dynamic_manager.h"
+#include "extension.h"
 #include "manager/manager_identity.h"
+#include "policy/uid_policy.h"
 #include "manager/apk_sign.h"
 #include "manager/throne_tracker.h"
 
@@ -270,8 +272,16 @@ int ksu_dynamic_manager_set(struct ksu_manager_cmd *cmd)
     }
     write_unlock(&dynamic_manager_lock);
     mutex_unlock(&dynamic_manager_update_lock);
-    if (!ret)
+    /* The sticky enabled bit feeds ksu_manager_uid_authorized(), which the
+     * uid-policy snapshot and event fd expose under one generation: bump and
+     * notify so readers refresh after dynamic-manager authorization changes. */
+    if (!ret) {
+        mutex_lock(&ksu_uid_policy_mutex);
+        ksu_uid_policy_changed();
+        mutex_unlock(&ksu_uid_policy_mutex);
+        ksu_uid_policy_notify();
         track_throne(false);
+    }
     return ret;
 }
 
@@ -429,6 +439,11 @@ int ksu_extension_dynamic_manager_io(u32 id, void __user *raw)
         ret = ksu_dynamic_manager_get(cmd);
         if (!ret && copy_to_user(raw, cmd, sizeof(*cmd)))
             ret = -EFAULT;
+        goto out;
+    }
+    if (cmd->operation == KSU_MANAGER_SET_ENABLED &&
+        ksu_extension_is_forced(id)) {
+        ret = -EPERM;
         goto out;
     }
     ret = ksu_dynamic_manager_set(cmd);

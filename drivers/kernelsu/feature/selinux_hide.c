@@ -914,6 +914,10 @@ static int selinux_hide_feature_set(u64 value)
     pr_info("selinux_hide: set to %d\n", enable);
     mutex_lock(&selinux_hide_mutex);
     if (enable) {
+        if (ksu_selinux_hide_running && ksu_selinux_hide_hooks_active()) {
+            WRITE_ONCE(ksu_selinux_hide_enabled, true);
+            goto out;
+        }
         WRITE_ONCE(ksu_selinux_hide_enabled, false);
         ret = ksu_selinux_hide_enable();
         if (!ret)
@@ -923,6 +927,7 @@ static int selinux_hide_feature_set(u64 value)
         if (ksu_selinux_hide_running || ksu_selinux_hide_hooks_active())
             ret = ksu_selinux_hide_disable();
     }
+out:
     ksu_selinux_hide_running = ksu_selinux_hide_hooks_active();
     mutex_unlock(&selinux_hide_mutex);
     return ret;

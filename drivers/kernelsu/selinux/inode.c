@@ -88,11 +88,16 @@ struct inode_security_struct *ksu_selinux_inode(const struct inode *inode)
 
 struct superblock_security_struct *ksu_selinux_superblock(const struct super_block *sb)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0)
-    return sb->s_security;
-#elif defined(MODULE) && defined(CONFIG_DEBUG_INFO_BTF)
+#if defined(MODULE) && defined(CONFIG_DEBUG_INFO_BTF) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0)
     return (void *)((char *)sb->s_security + superblock_blob_offset);
 #else
+    /*
+     * s_security is the composite LSM blob, not the SELinux object: this
+     * tree enables Landlock, which reserves its own superblock blob before
+     * SELinux does, so selinux_blob_sizes.lbs_superblock is non-zero.
+     * selinux_superblock() adds that offset and is valid on every version
+     * that lacks the BTF workaround.
+     */
     return selinux_superblock(sb);
 #endif
 }

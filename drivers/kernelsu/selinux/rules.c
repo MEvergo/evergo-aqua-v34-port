@@ -280,6 +280,7 @@ void apply_kernelsu_rules(void)
     pol = ksu_dup_sepolicy(old_pol);
     if (IS_ERR(pol)) {
         pr_err("failed to dup selinux_policy: %ld\n", PTR_ERR(pol));
+        ksu_clear_original_types();
         goto out_unlock;
     }
     db = &pol->policydb;
@@ -305,6 +306,12 @@ void apply_kernelsu_rules(void)
     }
     db = new_policydb;
 #endif
+
+    ksu_type(db, KERNEL_SU_DOMAIN, "domain");
+    ksu_permissive(db, KERNEL_SU_DOMAIN);
+    ksu_typeattribute(db, KERNEL_SU_DOMAIN, "mlstrustedsubject");
+    ksu_typeattribute(db, KERNEL_SU_DOMAIN, "netdomain");
+    ksu_typeattribute(db, KERNEL_SU_DOMAIN, "bluetoothdomain");
 
     // Create unconstrained file type
     KSU_APPLY_RULE(ksu_type(db, KERNEL_SU_FILE, "file_type"));
@@ -391,16 +398,13 @@ void apply_kernelsu_rules(void)
     rcu_assign_pointer(selinux_state.policy, pol);
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
-    reset_avc_cache(0);
-    goto out_unlock;
-
-    rcu_assign_pointer(selinux_state.policy, pol);
-    synchronize_rcu();
-    ksu_destroy_sepolicy(old_pol);
     reset_avc_cache(pol->latest_granting);
     goto out_unlock;
 
 out_abort:
+    /* The duplicated policy that the recorded type range points into is
+     * about to be freed. */
+    ksu_clear_original_types();
     ksu_destroy_sepolicy(pol);
 out_unlock:
     mutex_unlock(&selinux_state.policy_mutex);

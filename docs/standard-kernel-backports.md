@@ -209,7 +209,7 @@ Wrapper 创建调用 `security_inode_init_security_anon()`。Composite inode blo
 4.14 适配保留本地既有实现并补齐上游新增路径：
 
 - 保留 ARM64 六参数 syscall ABI（`ksyscall` / `ksu_call_original_syscall`）、`probe_kernel_read` 形式的 nofault 读取、fsnotify 4.x 事件与 mark 生命周期、task_work `TWA_RESUME` 兼容。
-- SELinux 使用本树的 composite blob accessor（`ksu_selinux_inode()` / `ksu_selinux_superblock()`），4.14 走 `sb->s_security`，5.13+ 走 BTF 偏移；`selinux_hide` 在 4.14 分支用 `security_context_to_sid()`（fake state）解析上下文，6.6+ 分支才使用 `security_context_to_sid_live()` 与双策略解析。`ksu_set_original_types()` / `ksu_advance_original_types()` 的原始类型区间在 4.14 legacy 快照安装后同样登记。
+- SELinux 使用本树的 composite blob accessor（`ksu_selinux_inode()` / `ksu_selinux_superblock()`）。`s_security` / `i_security` 是 composite LSM 起点，不是 SELinux 对象：本树启用 Landlock，它在 SELinux 之前登记 superblock blob，因此两个 accessor 都必须加上 `selinux_blob_sizes` 的偏移；只有 `MODULE && CONFIG_DEBUG_INFO_BTF && >= 5.13` 才改用 BTF 读取的偏移。`selinux_hide` 在 4.14 分支用 `security_context_to_sid()`（fake state）解析上下文，6.6+ 分支才使用 `security_context_to_sid_live()` 与双策略解析。`ksu_set_original_types()` / `ksu_advance_original_types()` 的原始类型区间在 4.14 legacy 快照安装后同样登记，并在规则安装失败时清空。
 - `file_wrapper` 保留 `ksu_relabel_wrapper_inode()`（override creds 下创建 anon inode，创建后立即恢复凭据，仅改 inode SID）。
 - `cpu_spoof` 在 5.0 以下使用 `asm/vdso_datapage.h` 与 `struct vdso_data`，5.0+ 才引用 `vdso/datapage.h` 与 `vdso_clock_mode`。
 - `avc_spoof` 补入 `printk.h` / `ratelimit.h`，使 4.14 的 `pr_info_ratelimited` 展开可用。

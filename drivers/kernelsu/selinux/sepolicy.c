@@ -1122,6 +1122,13 @@ bool ksu_exists(struct policydb *db, const char *type)
     return symtab_search(&db->p_types, type) != NULL;
 }
 
+void ksu_clear_original_types(void)
+{
+    WRITE_ONCE(ksu_original_types_generation, 0);
+    WRITE_ONCE(ksu_original_types_policy, NULL);
+    WRITE_ONCE(ksu_original_types_limit, 0);
+}
+
 bool ksu_set_original_types(struct policydb *db, struct policydb *orig_db, u32 policy_generation)
 {
     if (!db || !orig_db || !policy_generation || orig_db->p_types.nprim > db->p_types.nprim) {
