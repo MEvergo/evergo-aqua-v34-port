@@ -17,6 +17,7 @@
 #define KPM_AUTHOR_LEN 32
 #define KPM_DESCRIPTION_LEN 512
 #define KPM_ARGS_LEN 1024
+#define KPM_EVENT_LEN 64
 #define KPM_INFO_BUF_LEN 256
 #define KPM_LIST_BUF_LEN 1024
 #define KPM_MAX_ELF_SIZE (32UL * 1024 * 1024)
@@ -69,6 +70,7 @@ struct kpm_module {
 	char author[KPM_AUTHOR_LEN];
 	char description[KPM_DESCRIPTION_LEN];
 	char args[KPM_ARGS_LEN];
+	char event[KPM_EVENT_LEN];
 	void *image;
 	size_t image_size;
 	size_t text_size;
@@ -85,6 +87,7 @@ struct kpm_module {
 };
 
 int kpm_load_path(const char *path, const char *args);
+int kpm_load_path_event(const char *path, const char *args, const char *event);
 int kpm_unload(const char *name);
 int kpm_num(void);
 int kpm_list(char *buffer, size_t size, size_t *written);

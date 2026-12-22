@@ -33,13 +33,13 @@ extern int avc_ss_reset(u32 seqno);
 #else
 extern int avc_ss_reset(struct selinux_avc *avc, u32 seqno);
 #endif
-
+// reset avc cache table, otherwise the new rules will not take effect if already denied
 static void reset_avc_cache(u32 seqno)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
-    avc_ss_reset(0);
-    selnl_notify_policyload(0);
-    selinux_status_update_policyload(0);
+    avc_ss_reset(seqno);
+    selnl_notify_policyload(seqno);
+    selinux_status_update_policyload(seqno);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
     avc_ss_reset(selinux_state.avc, seqno);
     selnl_notify_policyload(seqno);
@@ -283,6 +283,9 @@ void apply_kernelsu_rules(void)
         goto out_unlock;
     }
     db = &pol->policydb;
+    pol->latest_granting = old_pol->latest_granting + 1;
+    if (!ksu_set_original_types(db, &old_pol->policydb, pol->latest_granting))
+        pr_warn("failed to save original type metadata, use backup lookups\n");
 #else
     struct policydb *new_policydb = kzalloc(sizeof(*new_policydb), GFP_KERNEL);
     struct policydb *old_policydb = kzalloc(sizeof(*old_policydb), GFP_KERNEL);
@@ -302,12 +305,6 @@ void apply_kernelsu_rules(void)
     }
     db = new_policydb;
 #endif
-
-    KSU_APPLY_RULE(ksu_type(db, KERNEL_SU_DOMAIN, "domain"));
-    KSU_APPLY_RULE(ksu_permissive(db, KERNEL_SU_DOMAIN));
-    KSU_APPLY_RULE(ksu_typeattribute(db, KERNEL_SU_DOMAIN, "mlstrustedsubject"));
-    KSU_APPLY_RULE(ksu_typeattribute(db, KERNEL_SU_DOMAIN, "netdomain"));
-    KSU_APPLY_RULE(ksu_typeattribute(db, KERNEL_SU_DOMAIN, "bluetoothdomain"));
 
     // Create unconstrained file type
     KSU_APPLY_RULE(ksu_type(db, KERNEL_SU_FILE, "file_type"));
@@ -383,6 +380,9 @@ void apply_kernelsu_rules(void)
     // Allow all binder transactions
     KSU_APPLY_RULE(ksu_allow(db, "domain", KERNEL_SU_DOMAIN, "binder", ALL));
 
+    // Let logd get root process attr
+    ksu_allow(db, "logd", KERNEL_SU_DOMAIN, "process", "getattr");
+
     // Allow system server kill su process
     KSU_APPLY_RULE(ksu_allow(db, "system_server", KERNEL_SU_DOMAIN, "process", "getpgid"));
     KSU_APPLY_RULE(ksu_allow(db, "system_server", KERNEL_SU_DOMAIN, "process", "sigkill"));
@@ -392,6 +392,12 @@ void apply_kernelsu_rules(void)
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
     reset_avc_cache(0);
+    goto out_unlock;
+
+    rcu_assign_pointer(selinux_state.policy, pol);
+    synchronize_rcu();
+    ksu_destroy_sepolicy(old_pol);
+    reset_avc_cache(pol->latest_granting);
     goto out_unlock;
 
 out_abort:
@@ -409,6 +415,7 @@ out_unlock:
         pr_err("SELinux: installing KernelSU policy failed: %d\n", ret);
         goto out_abort;
     }
+    ksu_set_original_types(&selinux_state.ss->policydb, new_policydb, new_seqno);
     kfree(new_policydb);
     new_policydb = NULL;
     kfree(old_policydb);
@@ -799,10 +806,14 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+    pol->latest_granting = old_pol->latest_granting + 1;
+    if (!ksu_advance_original_types(db, &old_pol->policydb, old_pol->latest_granting, pol->latest_granting))
+        pr_warn("failed to carry original type metadata, use backup lookups\n");
+
     rcu_assign_pointer(selinux_state.policy, pol);
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
-    reset_avc_cache(0);
+    reset_avc_cache(pol->latest_granting);
     ret = success_cmd_count;
     goto out_unlock;
 #else
@@ -816,6 +827,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
         pr_err("sepol: policy install failed: %d\n", ret);
         goto out_drop_new_policy;
     }
+    ksu_set_original_types(&selinux_state.ss->policydb, new_policydb, new_seqno);
     kfree(new_policydb);
     new_policydb = NULL;
     kfree(old_policydb);

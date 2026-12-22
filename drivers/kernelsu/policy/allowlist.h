@@ -5,20 +5,26 @@
 #include <linux/uidgid.h>
 #include "uapi/app_profile.h"
 
+struct ksu_get_uid_policy_snapshot_cmd;
+struct ksu_uid_policy;
+
 #define PER_USER_RANGE 100000
 #define WEBVIEW_ZYGOTE_UID 1053
 #define FIRST_APPLICATION_UID 10000
 #define LAST_APPLICATION_UID 19999
 #define FIRST_ISOLATED_UID 99000
 #define LAST_ISOLATED_UID 99999
+// App-zygote isolated processes (e.g. Chrome sandboxed renderers) use a separate
+// range and must be treated as isolated too, otherwise their mount view is neither
+// unmounted nor hidden.
+#define FIRST_APP_ZYGOTE_ISOLATED_UID 90000
+#define LAST_APP_ZYGOTE_ISOLATED_UID 98999
 
 void ksu_allowlist_init(void);
 
 void ksu_allowlist_exit(void);
 
 void ksu_load_allow_list(void);
-
-void ksu_show_allow_list(void);
 
 // Check if the uid is in allow list
 bool __ksu_is_allow_uid(uid_t uid);
@@ -46,6 +52,7 @@ void ksu_put_app_profile(struct app_profile *);
 int ksu_set_app_profile(struct app_profile *);
 
 bool ksu_uid_should_umount(uid_t uid);
+int ksu_get_uid_policy_snapshot(struct ksu_get_uid_policy_snapshot_cmd *cmd, struct ksu_uid_policy *entries);
 struct root_profile *ksu_get_root_profile(uid_t uid);
 // only used to put the root_profile returned by ksu_get_root_profile
 void ksu_put_root_profile(struct root_profile *);
@@ -59,7 +66,8 @@ static inline bool is_appuid(uid_t uid)
 static inline bool is_isolated_process(uid_t uid)
 {
     uid_t appid = uid % PER_USER_RANGE;
-    return appid >= FIRST_ISOLATED_UID && appid <= LAST_ISOLATED_UID;
+    return (appid >= FIRST_ISOLATED_UID && appid <= LAST_ISOLATED_UID) ||
+           (appid >= FIRST_APP_ZYGOTE_ISOLATED_UID && appid <= LAST_APP_ZYGOTE_ISOLATED_UID);
 }
 
 #endif

@@ -88,12 +88,10 @@ static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct i
     return 0;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
 static void ksu_free_mark(struct fsnotify_mark *mark)
 {
     kfree(mark);
 }
-#endif
 
 static const struct fsnotify_ops ksu_ops = {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
@@ -101,6 +99,7 @@ static const struct fsnotify_ops ksu_ops = {
     .free_mark = ksu_free_mark,
 #else
     .handle_inode_event = ksu_handle_inode_event,
+    .free_mark = ksu_free_mark,
 #endif
 };
 
@@ -202,11 +201,7 @@ void __exit ksu_observer_exit(void)
     if (!g)
         return;
     unwatch_one_dir(&g_watch);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
     fsnotify_destroy_group(g);
-#else
-    fsnotify_put_group(g);
-#endif
     g = NULL;
     pr_info("observer exit done\n");
 }

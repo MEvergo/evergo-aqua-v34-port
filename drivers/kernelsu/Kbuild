@@ -2,6 +2,7 @@ kernelsu-objs := core/init.o
 
 kernelsu-objs += feature/kernel_umount.o
 kernelsu-objs += feature/module_blacklist.o
+kernelsu-objs += feature/mount_hide.o
 kernelsu-objs += feature/sulog.o
 kernelsu-objs += feature/sucompat.o
 
@@ -31,18 +32,28 @@ kernelsu-objs += infra/symbol_resolver.o
 
 ifneq ($(CONFIG_KSU_DISABLE_MANAGER),y)
 kernelsu-objs += manager/apk_sign.o
-kernelsu-objs += manager/dynamic_manager.o
 kernelsu-objs += manager/pkg_observer.o
 kernelsu-objs += manager/throne_tracker.o
+kernelsu-objs += extension/dynamic_manager.o
+kernelsu-objs += extension/dynamic_sig_fallback.o
 endif
 
 kernelsu-objs += policy/allowlist.o
 kernelsu-objs += policy/app_profile.o
 kernelsu-objs += policy/feature.o
+kernelsu-objs += policy/uid_policy.o
+
+kernelsu-objs += extension/extension.o
+kernelsu-objs += extension/cpu_spoof.o
+kernelsu-objs += extension/umount_paths.o
+kernelsu-objs += extension/susfs_extension.o
+kernelsu-objs += extension/version_spoof.o
 
 kernelsu-objs += runtime/boot_event.o
 kernelsu-objs += runtime/ksud_integration.o
 
+kernelsu-objs += infra/btf_parser.o
+kernelsu-objs += selinux/inode.o
 kernelsu-objs += selinux/selinux.o
 kernelsu-objs += selinux/rules.o
 kernelsu-objs += selinux/sepolicy.o
@@ -60,12 +71,12 @@ kernelsu-objs += feature/selinux_hide.o
 kernelsu-objs += feature/shell_su_adb_only.o
 
 kernelsu-objs += feature/uts_spoof.o
-
-ifneq ($(VERSION),4)
-kernelsu-objs += feature/cpu_spoof.o
-endif
+kernelsu-objs += feature/avc_spoof.o
 
 ifdef KBUILD_EXTMOD
+ifeq ($(CONFIG_KPM),y)
+ccflags-y += -DCONFIG_KPM=1
+endif
 ifeq ($(CONFIG_KSU_DISABLE_MANAGER),y)
 ccflags-y += -DCONFIG_KSU_DISABLE_MANAGER=1
 endif
@@ -80,7 +91,48 @@ ccflags-y += -DCONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=1
 endif
 endif
 
-obj-$(CONFIG_KPM) += kpm/
+# KPM has two backends.  The native ARM64 loader (kpm/) is built only into
+# the kernel image: its core_initcall and direct syscall-table access are
+# not valid inside a loadable module.  The upstream KernelPatch bridge
+# (extension/kpm/kpm.o) builds in both modes and serves the operations the
+# native loader does not implement.  Its entry point is distinct from the
+# native do_kpm() so both can be linked together.
+ifeq ($(KBUILD_EXTMOD),)
+ifeq ($(CONFIG_KPM),y)
+kernelsu-objs += kpm/core.o
+kernelsu-objs += kpm/elf.o
+kernelsu-objs += kpm/hook.o
+kernelsu-objs += kpm/syscall.o
+kernelsu-objs += kpm/compat.o
+kernelsu-objs += kpm/kpm.o
+kernelsu-objs += kpm/compact.o
+kernelsu-objs += kpm/super_access.o
+kernelsu-objs += kpm/abi_symbols.o
+kernelsu-objs += kpm/compact_lookup.o
+kernelsu-objs += kpm/arch/arm64/reloc.o
+kernelsu-objs += kpm/arch/arm64/hook_reloc.o
+kernelsu-objs += kpm/arch/arm64/hook_trampoline.o
+ccflags-y += -DKSU_NATIVE_KPM=1
+endif
+endif
+
+ifeq ($(CONFIG_KPM),y)
+kernelsu-objs += extension/kpm/kpm.o
+
+# Vendor backports may change these fields independently of LINUX_VERSION_CODE.
+# Inspect the actual target source header, not the host kernel or KMI label.
+ksu_netlink_cfg := $(shell sed -n '/struct netlink_kernel_cfg {/,/^};/p' $(srctree)/include/linux/netlink.h)
+ifneq ($(findstring cb_mutex,$(ksu_netlink_cfg)),)
+ccflags-y += -DKSU_NETLINK_CFG_HAS_CB_MUTEX=1
+endif
+ifneq ($(findstring compare,$(ksu_netlink_cfg)),)
+ccflags-y += -DKSU_NETLINK_CFG_HAS_COMPARE=1
+endif
+endif
+# kpm.c provides the extension glue (ksu_extension_kpm_*), referenced
+# unconditionally by extension/extension.c, so build it even when
+# CONFIG_KPM is off — its set/get/io become no-ops.
+kernelsu-objs += extension/kpm.o
 
 ccflags-y += -I$(srctree)/security/selinux -I$(srctree)/security/selinux/include
 ccflags-y += -I$(objtree)/security/selinux -include $(srctree)/include/uapi/asm-generic/errno.h
@@ -101,15 +153,63 @@ endif
 
 ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include
 
+# preinit runner: a static nolibc binary embedded into kernelsu, see preinit/.
+# It is built against the installed UAPI headers of the target kernel
+# (CONFIG_HEADERS_INSTALL, enabled by gki_defconfig).
+KSU_UAPI_INC := $(objtree)/usr/include
+ifneq ($(wildcard $(KSU_UAPI_INC)/linux/unistd.h),)
+kernelsu-objs += preinit/preinit.o
+kernelsu-objs += preinit/blob.o
+
+KSU_RUNNER_CFLAGS := $(CLANG_FLAGS) -std=gnu11 -Os -Wall \
+	-nostdinc -isystem $(shell $(CC) -print-file-name=include) \
+	-I$(KSU_KERNEL_DIR)/preinit/runner/nolibc -I$(KSU_UAPI_INC) \
+	-I$(KSU_KERNEL_DIR)/include \
+	-ffreestanding -fno-stack-protector -fno-pic -fno-pie \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables \
+	-ffunction-sections -fdata-sections
+
+# The runner is exec'd by PID 1, so it has to load on every page size a
+# target can use: the kernel rejects a PT_LOAD whose p_offset and p_vaddr
+# disagree modulo PAGE_SIZE (elf_map() computes p_offset - ELF_PAGEOFFSET()
+# and vm_mmap() returns -EINVAL for an unaligned offset). ld.lld defaults to
+# 4K on x86_64 and 64K on arm64, so pin the maximum and lay the segments out
+# contiguously instead of relying on the emulation's default.
+KSU_RUNNER_LDFLAGS := -static -nostdlib -e _start --gc-sections -s \
+	-z max-page-size=0x10000 -z noseparate-code
+
+quiet_cmd_ksu_runner = RUNNER  $@
+      cmd_ksu_runner = $(CC) $(KSU_RUNNER_CFLAGS) -c -o $@.o $< && \
+		$(LD) $(KSU_RUNNER_LDFLAGS) -o $@ $@.o && \
+		rm -f $@.o
+
+$(obj)/preinit/runner.elf: $(KSU_KERNEL_DIR)/preinit/runner/runner.c \
+		$(wildcard $(KSU_KERNEL_DIR)/preinit/runner/nolibc/*.h \
+			   $(KSU_KERNEL_DIR)/preinit/runner/nolibc/sys/*.h \
+			   $(KSU_KERNEL_DIR)/include/uapi/*.h) FORCE
+	$(call if_changed,ksu_runner)
+
+targets += preinit/runner.elf
+$(obj)/preinit/blob.o: $(obj)/preinit/runner.elf
+asflags-y += -DKSU_PREINIT_RUNNER_BIN=\"$(obj)/preinit/runner.elf\"
+else ifdef KBUILD_EXTMOD
+# Module builds cannot reach PID 1's execve path, so preinit is inert here.
+# The kernel-image build requires the headers instead of silently dropping it.
+$(warning -- KernelSU: $(KSU_UAPI_INC) not found, preinit disabled for this module build)
+ccflags-y += -DKSU_NO_PREINIT
+else
+$(error -- KernelSU: $(KSU_UAPI_INC) not found; run 'make INSTALL_HDR_PATH=$(objtree)/usr headers_install' before building)
+endif
+
 obj-$(CONFIG_KSU) += kernelsu.o
 
 MDIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
-# The published v4.2.1 (40994) APK was built at this commit, not the tag.
-# Keep vendored builds reproducible and independent of the host Git history/network.
-REPO_NAME := SukiSU-Ultra
-KSU_VERSION ?= 40994
-KSU_VERSION_FULL ?= v4.2.1-dfae9237@release
+# Manual vendor updates keep these constants explicit so builds are
+# deterministic and never consult Git history or the network.
+REPO_NAME := SukiSU-Nova
+KSU_VERSION ?= 30996
+KSU_VERSION_FULL ?= v3.0.0-nova
 $(info -- $(REPO_NAME) version: $(KSU_VERSION) [$(KSU_VERSION_FULL)])
 
 ccflags-y += -DKSU_VERSION=$(KSU_VERSION)
@@ -117,9 +217,9 @@ ccflags-y += -DKSU_VERSION_FULL=\"$(KSU_VERSION_FULL)\"
 
 KSU_IS_PR_BUILD ?= 0
 ifeq ($(KSU_IS_PR_BUILD),0)
-KSU_PACKAGE_NAME ?= com.sukisu.ultra
+KSU_PACKAGE_NAME ?= com.sukisu.nova
 else
-KSU_PACKAGE_NAME ?= com.sukisu.ultra.pr
+KSU_PACKAGE_NAME ?= com.sukisu.nova.pr
 endif
 KSU_EXPECTED_SIZE ?= 0x35c
 KSU_EXPECTED_HASH ?= 947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef

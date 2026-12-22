@@ -20,7 +20,7 @@
 #endif
 
 #include "manager/apk_sign.h"
-#include "manager/dynamic_manager.h"
+#include "extension/dynamic_manager.h"
 #include "manager/manager_identity.h"
 #include "uapi/app_profile.h"
 #include "klog.h" // IWYU pragma: keep
@@ -101,6 +101,10 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
 {
     loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;
     u32 certificate_size;
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    char hash_str[SHA256_DIGEST_SIZE * 2 + 1];
+    char *cert;
+    bool valid = false;
 
     // v2 block: signers sequence -> first signer -> signed data -> digests
     if (!read_length_prefixed_end(fp, pos, block_end, &signers_end) ||
@@ -117,31 +121,37 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
     if (certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
         return false;
 
-#define CERT_MAX_LENGTH 1024
     if (certificate_size != expected_size)
         return false;
 
-    if (certificate_size > CERT_MAX_LENGTH) {
-        pr_info("cert length overlimit\n");
+    if (certificate_size > KSU_APK_CERT_MAX_SIZE) {
+        pr_info("cert length overlimit: %u > %u\n", certificate_size, KSU_APK_CERT_MAX_SIZE);
         return false;
     }
 
-    char cert[CERT_MAX_LENGTH];
-    if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
+    // Heap, not stack: a 4096-bit RSA certificate already exceeds 1 KiB and
+    // extended certificates grow further, which does not belong on the
+    // kernel stack.
+    cert = kmalloc(certificate_size, GFP_KERNEL);
+    if (!cert)
         return false;
 
-    unsigned char digest[SHA256_DIGEST_SIZE];
+    if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
+        goto out;
+
     if (ksu_sha256(cert, certificate_size, digest)) {
         pr_info("sha256 error\n");
-        return false;
+        goto out;
     }
 
-    char hash_str[SHA256_DIGEST_SIZE * 2 + 1];
     hash_str[SHA256_DIGEST_SIZE * 2] = '\0';
-
     bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
     pr_info("sha256: %s, expected: %s\n", hash_str, expected_sha256);
-    return strcmp(expected_sha256, hash_str) == 0;
+    valid = strcmp(expected_sha256, hash_str) == 0;
+
+out:
+    kfree(cert);
+    return valid;
 }
 
 static __always_inline bool check_v2_signature(char *path, unsigned expected_size, const char *expected_sha256)

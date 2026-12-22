@@ -198,33 +198,45 @@ Wrapper 创建调用 `security_inode_init_security_anon()`。Composite inode blo
 
 缺少 KSU 凭据或缓存 SID 时返回 `-EAGAIN`；空 inode、安全 blob 缺失或 label 未初始化时返回 `-EINVAL`。失败沿既有清理路径释放 wrapper、原 file 引用与预留 FD，不发布半初始化对象。现有 `domain -> ksu:fd use` 与 `domain -> ksu_file` 规则保持不变，不授予 `system_server -> unlabeled:file`；KernelSU 通过 SELinux blob accessor 访问安全对象。
 
-### SukiSU-Ultra v4.2.1
+### SukiSU-Nova
 
-发布基线对应 [v4.2.1](https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/tag/v4.2.1) 的 Manager APK `SukiSU_v4.2.1_40994-release.apk`，源码为 [`dfae923781350cb5113e0763a17e90cc4edd59b4`](https://github.com/SukiSU-Ultra/SukiSU-Ultra/commit/dfae923781350cb5113e0763a17e90cc4edd59b4)。APK SHA256 为 `c7f69280cf468e8415c585ff31f963d0147386831217a1e89b822afddc5f40ed`。Release tag 指向另一提交 `fd2a85151c8312fd9b4237db9ba827dcea692228`；内核基线使用 APK 对应源码。
+`drivers/kernelsu/` 为 SukiSU-Nova 上游源码的完整入库副本（含 `extension/`、`preinit/`、`feature/avc_spoof`、`feature/mount_hide`、`policy/uid_policy`、`infra/btf_parser`、`selinux/inode` 与 `uapi/extension.h`）。追更为手动导入同一目录树后重新适配，构建阶段不访问上游、不读取 Git 历史，也不做版本哈希锁定：`Kbuild` 的 `KSU_VERSION` / `KSU_VERSION_FULL` 为显式常量。
 
-`drivers/kernelsu/` 固定到该发布产物对应提交，提供 scoped su-session FD、UAPI v5、动态 Manager 授权、Manager 包名/签名回退验证、启动配置强制 feature、shell su 的 ADB-only feature 与 module blacklist。`Kbuild` 默认版本为 `40994`，完整版本为 `v4.2.1-dfae9237@release`，与宿主产品内核 Git 历史和构建时网络状态无关。
+用户空间接口为 UAPI 7：`KERNEL_SU_UAPI_VERSION = 7`，新增 `KSU_IOCTL_LOOKUP_SYMBOLS`（`'K', 22`）、`KSU_IOCTL_CHECK_FASTBOOTD`（`'K', 23`）、`KSU_IOCTL_GET_UID_POLICY_SNAPSHOT`（`'K', 24`）、`KSU_IOCTL_GET_UID_POLICY_EVENT_FD`（`'K', 25`）与 `KSU_IOCTL_EXTENSION`（`'K', 300`）。`KSU_GET_INFO_FLAG_PREINIT` 表示 `preinit` 参数已启用且本次启动由内核上的 preinit runner 接管 PID 1 的 `selinux_setup` exec；late-load 模式不设置该位。Manager 与 ksud 需要同为 Nova 且支持 UAPI 7；旧版 Manager 只识别早期 ioctl 号，无法读取 UID 策略快照与新扩展接口。
 
-4.14 适配包括 ARM64 六参数 syscall ABI、nofault/signal helpers、fsnotify/task_work、SUSFS、composite SELinux blob accessors 和 secure wrapper 生命周期。KPM 使用原生 ARM64 loader、hook/relocation 后端与 `CONTROL_EX` / `CONTROL1` UAPI。
+扩展子系统以一个 ioctl 覆盖 KPM、CPU spoof、umount paths、dynamic manager、SUSFS 与 version spoof。`KSU_EXTENSION_ABI` 探测与 `KSU_EXTENSION_ENUM` 枚举让用户空间无需镜像内核的表；能力位区分 sticky、persist、per-uid、reboot 与 forced。`force_extension=<id>:<value>` 只经内核内部 `(op, arg)` 编码，不跨 user/kernel 边界。
 
-动态 Manager 的 UID 授权查询注册表，不检查条目的 APK verified 位；tracker 的内置包优先和签名回退路径限制其他动态包进入独立验证分支。`sucompat` 在 root profile 应用失败时记录日志；如果随后 exec 成功，仍安装 scoped su-session FD。
+4.14 适配保留本地既有实现并补齐上游新增路径：
 
-### 原生 KPM
+- 保留 ARM64 六参数 syscall ABI（`ksyscall` / `ksu_call_original_syscall`）、`probe_kernel_read` 形式的 nofault 读取、fsnotify 4.x 事件与 mark 生命周期、task_work `TWA_RESUME` 兼容。
+- SELinux 使用本树的 composite blob accessor（`ksu_selinux_inode()` / `ksu_selinux_superblock()`），4.14 走 `sb->s_security`，5.13+ 走 BTF 偏移；`selinux_hide` 在 4.14 分支用 `security_context_to_sid()`（fake state）解析上下文，6.6+ 分支才使用 `security_context_to_sid_live()` 与双策略解析。`ksu_set_original_types()` / `ksu_advance_original_types()` 的原始类型区间在 4.14 legacy 快照安装后同样登记。
+- `file_wrapper` 保留 `ksu_relabel_wrapper_inode()`（override creds 下创建 anon inode，创建后立即恢复凭据，仅改 inode SID）。
+- `cpu_spoof` 在 5.0 以下使用 `asm/vdso_datapage.h` 与 `struct vdso_data`，5.0+ 才引用 `vdso/datapage.h` 与 `vdso_clock_mode`。
+- `avc_spoof` 补入 `printk.h` / `ratelimit.h`，使 4.14 的 `pr_info_ratelimited` 展开可用。
 
-`KSU_IOCTL_KPM` 经 `do_kpm()` 分派到内建 loader，不依赖 KernelPatch runtime 或构建后补丁。入口从 `control_code` 指向的用户地址读取 opcode；支持 load、unload、num、list、info、control、`CONTROL_EX`、`CONTROL1` 和 version。
+### KernelSU preinit
+
+上游 `preinit` 将 nolibc runner 嵌入 `.init.rodata`，在 PID 1 执行 `/system/bin/init selinux_setup` 时把 argv[0] 换成 `/proc/self/fd/<n>` 的 runner 副本。runner 在 worker 中执行 `modules.rc` 与 preinit 动作，超时后杀掉残留进程，再 exec 真实 init。
+
+`Kbuild` 用 `$(objtree)/usr/include` 判断目标 UAPI 头是否可用：存在时构建 `preinit/preinit.o` 与 `preinit/blob.o`；内核镜像构建缺头时报错而不是静默关闭，模块构建缺头时以 `KSU_NO_PREINIT` 禁用并给出警告。`build.sh` 在 `olddefconfig` 之后执行 `headers_install`，使 `preinit/runner.elf` 与 `KSU_GET_INFO_FLAG_PREINIT` 的语义一致。runner 的 `linux/mount.h` 在 4.14 目标 UAPI 中不存在，`sys/mount.h` 回退到 `linux/fs.h` 获取 `MS_*`。
+
+### KPM
+
+`CONFIG_KPM=y` 时，原生 ARM64 loader（`kpm/`）与上游 KernelPatch bridge（`extension/kpm/kpm.o`）同时编入内核镜像；模块化构建只编入 bridge，因为原生 loader 的 `core_initcall` 与直接 syscall 表访问只在 vmlinux 内有效。
+
+原生 loader 从 `control_code` 读取 opcode，兼容两种入口：新 ABI 的 opcode 直接位于 `control_code`，旧 ABI 的 `control_code` 为用户指针。支持 load、load_event、unload、num、list、info、control、control_out、version、host 与 `CONTROL_EX` / `CONTROL1`。`load_event` 读取 `ksu_kpm_load_event_cmd` 并为模块记录 event 字符串，`init(args, event, NULL)` 收到该 event；`.kpm.event` 段不再被拒绝。`SUKISU_KPM_COMMANDS` 与 `SUKISU_KPM_CONFIG` 转交 bridge；未实现的 bridge 返回 `-EOPNOTSUPP`。
 
 | 参数或资源 | 边界 |
 |---|---|
 | 模块格式 | ELF64 little-endian、AArch64、`ET_REL`；ARM64 RELA 与映像内 PLT。 |
 | ELF 文件 / 加载映像 | 各不超过 32 MiB。 |
 | 模块名 / 参数字符串 | 缓冲区分别为 32 / 1024 字节，均包含结尾 NUL；参数指针可为空。 |
-| 路径字符串 | 缓冲区为 `PATH_MAX`，动态分配；过长返回 `-ENAMETOOLONG`。 |
+| 路径 / event 字符串 | 路径为 `PATH_MAX`，动态分配；event 为 64 字节，过长返回 `-ENAMETOOLONG`。 |
 | INFO / LIST | INFO 使用 256 字节缓冲区；LIST 接受 1–1024 字节容量。 |
 | hotpatch 批次 | 最多 64 项；不超过 4 项使用栈 workspace，大批次一次分配。nosync 不为 workspace 执行睡眠分配；分配失败返回 `-ENOMEM`。 |
 | 原生 ABI 版本 | `1`，表示内建适配 ABI 修订，不是 KernelPatch release 编号。 |
 
-映像按 text、rodata 和 data 分区：清零完整映像后复制 PROGBITS、应用重定位、刷新 I-cache，最终权限分别为 RO+X、RO+NX 和 RW+NX。模块注册表与活动调用计数协调 control 和 unload。
-
-Hotpatch 检查预期原指令并支持失败回滚。成功执行过 raw hotpatch 的模块保留 `ever_patched`，即使恢复原指令也以 `-EBUSY` 拒绝卸载。init 失败保留映像；exit 失败保留映像并拒绝重试卸载。
+映像按 text、rodata 和 data 分区：清零完整映像后复制 PROGBITS、应用重定位、刷新 I-cache，最终权限分别为 RO+X、RO+NX 和 RW+NX。模块注册表与活动调用计数协调 control 和 unload。Hotpatch 检查预期原指令并支持失败回滚；成功执行过 raw hotpatch 的模块保留 `ever_patched`，即使恢复原指令也以 `-EBUSY` 拒绝卸载。init 失败保留映像；exit 失败保留映像并拒绝重试卸载。
 
 入口和容量定义见 [`kpm.c`](../drivers/kernelsu/kpm/kpm.c)、[`kpm_internal.h`](../drivers/kernelsu/kpm/kpm_internal.h)，映像与生命周期见 [`core.c`](../drivers/kernelsu/kpm/core.c)。Hook 和 syscall 后端分别位于 [`hook.c`](../drivers/kernelsu/kpm/hook.c) 与 [`syscall.c`](../drivers/kernelsu/kpm/syscall.c)。
 
@@ -295,7 +307,7 @@ BBRv1 使用标准的四种模式、gain、带宽/RTT 窗口和 policer 算法�
 | Direct I/O | `block/blk-core.c`、`fs/block_dev.c`、`fs/direct-io.c`、`fs/ext4/file.c`、`fs/xfs/xfs_file.c` |
 | Landlock / LSM | `security/landlock/`、`security/security.c`、`security/selinux/`、`security/smack/`、`fs/super.c` |
 | bpfilter | `net/bpfilter/`、`net/ipv4/bpfilter/sockopt.c`、`kernel/usermode_driver.c` |
-| SukiSU / KPM | `drivers/kernelsu/`、`drivers/kernelsu/kpm/` |
+| SukiSU-Nova / KPM | `drivers/kernelsu/`、`drivers/kernelsu/kpm/`、`drivers/kernelsu/preinit/` |
 | Mali CMA | `arch/arm64/boot/dts/mediatek/mt6833-mali-cma.dtsi`、`drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r32p1/drivers/gpu/arm/midgard/mali_kbase_cma_mgm.c` |
 | 压缩 | `lib/lz4/`、`crypto/lz4hc.c` |
 | BBR / FQ | `net/ipv4/tcp_bbr.c`、`net/ipv4/tcp_rate.c`、`net/sched/sch_fq.c`、`net/sched/Kconfig` |

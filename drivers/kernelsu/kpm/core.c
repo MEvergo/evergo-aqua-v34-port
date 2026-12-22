@@ -723,7 +723,8 @@ static long kpm_run_init(struct kpm_module *module)
 	mutex_lock(&kpm_callback_lock);
 	WRITE_ONCE(kpm_callback_task, current);
 	WRITE_ONCE(kpm_callback_module, module);
-	result = module->init(module->args, "load", NULL);
+	result = module->init(module->args,
+			      module->event[0] ? module->event : "load", NULL);
 	WRITE_ONCE(kpm_callback_module, NULL);
 	WRITE_ONCE(kpm_callback_task, NULL);
 	mutex_unlock(&kpm_callback_lock);
@@ -812,6 +813,11 @@ static int kpm_read_module(const char *path, void **elf_image,
 
 int kpm_load_path(const char *path, const char *args)
 {
+	return kpm_load_path_event(path, args, NULL);
+}
+
+int kpm_load_path_event(const char *path, const char *args, const char *event)
+{
 	struct kpm_elf_view view;
 	struct kpm_module *module;
 	void *elf_image = NULL;
@@ -821,13 +827,11 @@ int kpm_load_path(const char *path, const char *args)
 
 	if (!path || !path[0] || !args)
 		return -EINVAL;
+	if (event && strlen(event) >= KPM_EVENT_LEN)
+		return -ENAMETOOLONG;
 	error = kpm_read_module(path, &elf_image, &elf_size, &view);
 	if (error)
 		return error;
-	if (view.section_event) {
-		error = -EOPNOTSUPP;
-		goto out_elf;
-	}
 	module = kzalloc(sizeof(*module), GFP_KERNEL);
 	if (!module) {
 		error = -ENOMEM;
@@ -840,6 +844,8 @@ int kpm_load_path(const char *path, const char *args)
 	init_waitqueue_head(&module->active_wait);
 	module->state = KPM_MODULE_LOADING;
 	strlcpy(module->args, args, sizeof(module->args));
+	if (event)
+		strlcpy(module->event, event, sizeof(module->event));
 	error = kpm_parse_metadata(module, &view);
 	if (error)
 		goto out_module;

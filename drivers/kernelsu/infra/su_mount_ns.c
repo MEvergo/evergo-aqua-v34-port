@@ -92,7 +92,7 @@ try_setns:
     }
 
     fd_install(fd, ns_file);
-    ret = ksu_sys_setns(fd, CLONE_NEWNS);
+    ret = ksyscall(setns, fd, CLONE_NEWNS);
 
     ksu_close_fd(fd);
 

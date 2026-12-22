@@ -76,6 +76,13 @@ fi
 make O="$OUT_DIR" ARCH=arm64 CC="$CC" HOSTCC="$HOSTCC" LD="$LD" \
     LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
+# KernelSU's preinit runner is a freestanding binary built against the
+# installed target UAPI headers; build them into the output tree so the
+# runners and the module always agree with this kernel.
+make O="$OUT_DIR" ARCH=arm64 CC="$CC" HOSTCC="$HOSTCC" LD="$LD" \
+    LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
+    INSTALL_HDR_PATH="$OUT_DIR/usr" headers_install
+
 if [[ -n "${JOBS:-}" ]]; then
     echo "Using explicit build parallelism: -j$JOBS"
 else

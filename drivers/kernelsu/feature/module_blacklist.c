@@ -1,6 +1,8 @@
 #include <asm/barrier.h>
 #include <linux/init.h>
+#include <linux/kernel.h>
 #include <linux/moduleparam.h>
+#include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
 #include <linux/string.h>
@@ -43,12 +45,22 @@ static int block_modules_param_set(const char *val, const struct kernel_param *k
     return 0;
 }
 
+// Root-readable copy of the configured list. ksud reads it to mark which
+// blocked modules came from SukiSU's own `block_modules=`, as opposed to ones
+// the kernel image/cmdline already blacklists. Writes stay disabled: the
+// effective list is the merged `module_blacklist`, this is only the input.
+static int block_modules_param_get(char *buffer, const struct kernel_param *kp)
+{
+    return scnprintf(buffer, sizeof(block_modules) + 1, "%s\n", block_modules);
+}
+
 static const struct kernel_param_ops block_modules_param_ops = {
     // A bare `block_modules` would otherwise fail parse_args() and the load
     .flags = KERNEL_PARAM_OPS_FL_NOARG,
     .set = block_modules_param_set,
+    .get = block_modules_param_get,
 };
-module_param_cb(block_modules, &block_modules_param_ops, NULL, 0);
+module_param_cb(block_modules, &block_modules_param_ops, NULL, 0440);
 
 // Merge the configured names into the kernel's native module_blacklist.
 void ksu_module_blacklist_apply(void)
